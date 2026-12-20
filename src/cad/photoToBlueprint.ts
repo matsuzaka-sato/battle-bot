@@ -866,8 +866,7 @@ export function buildDetailedPartsList(
       { id: 'piston-barrel-r', name: '우측 유압 외통 배럴(1단)', partGroup: 'internals', primitive: 'piston', materialSlot: 'frame-dark', size: [0.09, 0.36, 0.09], position: [w * 0.14, cy - 0.1, -l * 0.28] },
       { id: 'piston-rod-l', name: '좌측 크롬 2단 텔레스코픽 로드', partGroup: 'internals', primitive: 'piston', materialSlot: 'chrome-piston', size: [0.055, 0.42, 0.055], position: [-w * 0.14, cy + 0.04, -l * 0.24] },
       { id: 'piston-rod-r', name: '우측 크롬 2단 텔레스코픽 로드', partGroup: 'internals', primitive: 'piston', materialSlot: 'chrome-piston', size: [0.055, 0.42, 0.055], position: [w * 0.14, cy + 0.04, -l * 0.24] },
-      // 3-Piece Machined Steel Front Wedge + Hex Seam Bars (5 parts)
-      { id: 'wedge-center', name: '전면 중앙 가공 스틸 경사 웨지', partGroup: 'armor', primitive: 'wedge', materialSlot: 'steel-machined', size: [w * 0.52, h * 0.4, bp.wedgeLength * 0.72], position: [0, cy - wr + h * 0.21, -(l * 0.5 + bp.wedgeLength * 0.34)] },
+      // 2-Piece Machined Steel Side Pontoon Wedges (Center bay stays 100% open for the Flipper Lip!)
       { id: 'wedge-wing-l', name: '전면 좌측 사다리꼴 웨지 윙', partGroup: 'armor', primitive: 'wedge', materialSlot: 'steel-machined', size: [w * 0.22, h * 0.4, bp.wedgeLength * 0.72], position: [-w * 0.38, cy - wr + h * 0.21, -(l * 0.5 + bp.wedgeLength * 0.34)] },
       { id: 'wedge-wing-r', name: '전면 우측 사다리꼴 웨지 윙', partGroup: 'armor', primitive: 'wedge', materialSlot: 'steel-machined', size: [w * 0.22, h * 0.4, bp.wedgeLength * 0.72], position: [w * 0.38, cy - wr + h * 0.21, -(l * 0.5 + bp.wedgeLength * 0.34)] },
       { id: 'wedge-seam-l', name: '웨지 좌측 육각 볼트 리브바', partGroup: 'armor', primitive: 'hex-prism', materialSlot: 'frame-dark', size: [0.04, 0.05, bp.wedgeLength * 0.68], position: [-w * 0.26, cy - wr + h * 0.22, -(l * 0.5 + bp.wedgeLength * 0.34)] },
@@ -1140,14 +1139,14 @@ export function buildDetailedPartsList(
 
   // === SEPARATED ARTICULATED WEAPON ASSEMBLY (7~10 sub-parts!) ===
   if (bp.weaponType === 'pneumatic-flipper') {
-    const armLen = l * 0.64 * ws;
+    const armLen = l * 0.6 + 0.42 * ws;
     parts.push(
-      { id: 'wpn-flipper-deck', name: '삼각 경량 타공 트러스 플리퍼 갑판', partGroup: 'weapon', primitive: 'truss-plate', materialSlot: 'armor-secondary', size: [w * 0.44 * ws, 0.08, armLen], position: [0, cy + h * 0.22, -l * 0.2] },
-      { id: 'wpn-flipper-lip', name: '플리퍼 선단 강화 스틸 웨지 립', partGroup: 'weapon', primitive: 'wedge', materialSlot: 'steel-machined', size: [w * 0.46 * ws, 0.07, 0.22], position: [0, cy - 0.04, -(l * 0.48)] },
-      { id: 'wpn-flipper-trim-l', name: '플리퍼 좌측 광파이프 엣지 레일', partGroup: 'weapon', primitive: 'neon-strip', materialSlot: 'accent-neon', size: [0.045, 0.09, armLen * 0.94], position: [-w * 0.23 * ws, cy + h * 0.22, -l * 0.2] },
-      { id: 'wpn-flipper-trim-r', name: '플리퍼 우측 광파이프 엣지 레일', partGroup: 'weapon', primitive: 'neon-strip', materialSlot: 'accent-neon', size: [0.045, 0.09, armLen * 0.94], position: [w * 0.23 * ws, cy + h * 0.22, -l * 0.2] },
-      { id: 'wpn-flipper-rib-l', name: '플리퍼 하부 사다리꼴 좌측 보강리브', partGroup: 'weapon', primitive: 'trapezoid-prism', materialSlot: 'frame-dark', size: [0.06, 0.08, armLen * 0.85], position: [-w * 0.14 * ws, cy + h * 0.16, -l * 0.2] },
-      { id: 'wpn-flipper-rib-r', name: '플리퍼 하부 사다리꼴 우측 보강리브', partGroup: 'weapon', primitive: 'trapezoid-prism', materialSlot: 'frame-dark', size: [0.06, 0.08, armLen * 0.85], position: [w * 0.14 * ws, cy + h * 0.16, -l * 0.2] },
+      { id: 'wpn-flipper-deck', name: '삼각 경량 타공 트러스 플리퍼 갑판', partGroup: 'weapon', primitive: 'truss-plate', materialSlot: 'armor-secondary', size: [w * 0.5 * ws, 0.08, armLen], position: [0, cy + h * 0.16, -(l * 0.2 + 0.18 * ws)] },
+      { id: 'wpn-flipper-lip', name: '플리퍼 선단 강화 스틸 웨지 립', partGroup: 'weapon', primitive: 'wedge', materialSlot: 'steel-machined', size: [w * 0.52 * ws, 0.075, 0.26], position: [0, 0.05, -(l * 0.5 + 0.44 * ws)] },
+      { id: 'wpn-flipper-trim-l', name: '플리퍼 좌측 광파이프 엣지 레일', partGroup: 'weapon', primitive: 'neon-strip', materialSlot: 'accent-neon', size: [0.045, 0.09, armLen * 0.94], position: [-w * 0.25 * ws, cy + h * 0.16, -(l * 0.2 + 0.18 * ws)] },
+      { id: 'wpn-flipper-trim-r', name: '플리퍼 우측 광파이프 엣지 레일', partGroup: 'weapon', primitive: 'neon-strip', materialSlot: 'accent-neon', size: [0.045, 0.09, armLen * 0.94], position: [w * 0.25 * ws, cy + h * 0.16, -(l * 0.2 + 0.18 * ws)] },
+      { id: 'wpn-flipper-rib-l', name: '플리퍼 하부 사다리꼴 좌측 보강리브', partGroup: 'weapon', primitive: 'trapezoid-prism', materialSlot: 'frame-dark', size: [0.06, 0.08, armLen * 0.85], position: [-w * 0.15 * ws, cy + h * 0.1, -(l * 0.2 + 0.18 * ws)] },
+      { id: 'wpn-flipper-rib-r', name: '플리퍼 하부 사다리꼴 우측 보강리브', partGroup: 'weapon', primitive: 'trapezoid-prism', materialSlot: 'frame-dark', size: [0.06, 0.08, armLen * 0.85], position: [w * 0.15 * ws, cy + h * 0.1, -(l * 0.2 + 0.18 * ws)] },
       { id: 'wpn-flipper-clevis', name: '플리퍼 상단 육각 피스톤 클레비스', partGroup: 'weapon', primitive: 'hex-prism', materialSlot: 'steel-machined', size: [w * 0.36 * ws, 0.08, 0.12], position: [0, cy + h * 0.14, -l * 0.28] }
     );
   } else if (bp.weaponType === 'horizontal-spinner') {
@@ -1191,7 +1190,7 @@ export function buildDetailedPartsList(
       { id: 'wpn-saw-teeth-q4', name: '원형 톱날 4사분면 후크 이빨(x4)', partGroup: 'weapon', primitive: 'drum-tooth', materialSlot: 'chrome-piston', size: [0.08, 0.14, 0.14], position: [0, cy + 0.14, sawZ + sawR] }
     );
   } else if (bp.weaponType === 'fullbody-spinner') {
-    const ringR = (Math.max(w, l) * 0.55 + 0.18) * ws;
+    const ringR = (Math.max(w, l) * 0.56 + 0.34) * ws;
     parts.push(
       { id: 'wpn-ring-outer', name: '360° 외곽 중량 토러스 강철 링', partGroup: 'weapon', primitive: 'torus-ring', materialSlot: 'steel-machined', size: [ringR * 2, 0.22, ringR * 2], position: [0, cy + 0.06, 0] },
       { id: 'wpn-ring-neon', name: '360° 링 상부 광파이프 에너지 림', partGroup: 'weapon', primitive: 'torus-ring', materialSlot: 'accent-neon', size: [ringR * 1.92, 0.05, ringR * 1.92], position: [0, cy + 0.18, 0] },

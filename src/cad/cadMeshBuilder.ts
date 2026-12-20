@@ -929,13 +929,13 @@ export function buildCADRobotMeshes(
   }
   const telescopicPistons: TelescopicPiston[] = [];
 
-  // Exact geometry for flush-closing sloped flipper (Hinge -> Front Nose)
+  // Exact geometry for flush-closing sloped flipper (Hinge -> Front Nose extending past chassis at floor level!)
   const flipperHingeLocal = new THREE.Vector3(0, h * 0.42, l * 0.1);
-  const flipperNoseZ = -l * 0.5;
-  const flipperNoseY = -h * 0.16;
+  const flipperNoseZ = -(l * 0.5 + 0.42 * ws);
+  const flipperNoseY = -(wr - 0.055);
   const flipperDz = flipperHingeLocal.z - flipperNoseZ;
   const flipperDy = flipperHingeLocal.y - flipperNoseY;
-  const flipperLen = Math.hypot(flipperDz, flipperDy) * ws;
+  const flipperLen = Math.hypot(flipperDz, flipperDy);
   const flipperClosedSlopeRad = Math.atan2(flipperDy, flipperDz);
 
   let weaponAnchorLocal = new THREE.Vector3(0, 0.02, -(l * 0.5 + 0.92 * ws));
@@ -2669,7 +2669,7 @@ export function buildCADRobotMeshes(
     }
   } else if (bp.weaponType === 'pneumatic-flipper') {
     weaponAnchorLocal.copy(flipperHingeLocal);
-    const armW = w * 0.43 * ws;
+    const armW = w * 0.5 * ws;
 
     const flipArmPivot = new THREE.Group();
     flipArmPivot.rotation.x = -flipperClosedSlopeRad;
@@ -2703,10 +2703,10 @@ export function buildCADRobotMeshes(
 
     // 6. Front Hardened Steel Wedge Lip
     const lip = new THREE.Mesh(
-      createWedgeGeometry(armW * 1.04, 0.07, 0.22),
+      createWedgeGeometry(armW * 1.04, 0.075, 0.26),
       M('steel-machined', true)
     );
-    lip.position.set(0, -0.005, -(flipperLen + 0.09));
+    lip.position.set(0, -0.01, -(flipperLen + 0.11));
     lip.castShadow = true;
     flipArmPivot.add(lip);
 
@@ -2865,6 +2865,7 @@ export function buildCADRobotMeshes(
     }
 
     const sawToothGeo = createCurvedHookToothGeometry(0.065, 0.13 * ws, 0.13 * ws);
+    sawToothGeo.rotateX(Math.PI / 2);
     for (let i = 0; i < 16; i++) {
       const a = (i / 16) * Math.PI * 2;
       const tooth = new THREE.Mesh(sawToothGeo, M('chrome-piston', true));
@@ -2876,7 +2877,7 @@ export function buildCADRobotMeshes(
   } else if (bp.weaponType === 'fullbody-spinner') {
     // VORTEX RING: 360° Heavy Steel Perimeter Ring Spinner + 8 Large Chamfered Impact Teeth!
     weaponAnchorLocal.set(0, 0.04, 0);
-    const ringR = (Math.max(w, l) * 0.56 + 0.22) * ws;
+    const ringR = (Math.max(w, l) * 0.56 + 0.34) * ws;
 
     const outerRing = new THREE.Mesh(
       new THREE.TorusGeometry(ringR, 0.105, 10, 32),
