@@ -46,10 +46,59 @@ export interface OpenRoomSummary {
 
 export interface GuestInputPacket {
   type: 'guest_input';
+  inputSeq?: number;
   left: number;
   right: number;
   weaponTriggerSeq: number;
-  activeKeys: string[];
+  activeKeys?: string[];
+}
+
+/**
+ * Compact 23-number physics pose tuple (rounded to 3 decimals -> ~140 bytes per robot!):
+ * [0..2] pos, [3..6] quat, [7..9] vel, [10..12] angVel,
+ * [13..15] weaponPos, [16..19] weaponQuat, [20] wheelL, [21] wheelR, [22] weaponAngle
+ */
+export type CompactRobotPose = [
+  number, number, number,
+  number, number, number, number,
+  number, number, number,
+  number, number, number,
+  number, number, number,
+  number, number, number, number,
+  number, number, number
+];
+
+export interface ArenaPosePacket {
+  type: 'arena_pose';
+  seq: number;
+  matchId: number;
+  ackInputSeq: number;
+  /** Host robot compact pose */
+  h: CompactRobotPose;
+  /** Guest robot compact pose */
+  g: CompactRobotPose;
+}
+
+export interface RobotHudSnapshot {
+  detachedIds: string[];
+  hp: number;
+  maxHp: number;
+  speed: number;
+  weaponRpm: number;
+  weaponEnergyJ: number;
+  damage: RobotDamageSummary | null;
+  immob: ImmobilizationState | null;
+}
+
+export interface ArenaHudPacket {
+  type: 'arena_hud';
+  matchId: number;
+  host: RobotHudSnapshot;
+  guest: RobotHudSnapshot;
+  winner: 'none' | 'player' | 'enemy';
+  koReason: string;
+  detachedLogs: DetachedLogEntry[];
+  recentImpacts: { time: string; label: string; impulse: number }[];
 }
 
 export interface RobotFrameSnapshot {
@@ -90,6 +139,8 @@ export interface RoomClientCallbacks {
   onMatchStart?: (matchId: number) => void;
   onRematch?: (matchId: number) => void;
   onGuestInput?: (packet: GuestInputPacket) => void;
+  onArenaPose?: (pose: ArenaPosePacket) => void;
+  onArenaHud?: (hud: ArenaHudPacket) => void;
   onArenaSnapshot?: (snapshot: ArenaSnapshotPacket) => void;
   onOpponentLeft?: (message: string) => void;
   onError?: (message: string) => void;
@@ -145,9 +196,14 @@ export class MultiplayerRoomClient {
   public role: RoomRole | null = null;
   public playerId = '';
   public roomCode = '';
+  public lastPingMs = 60;
 
   setCallbacks(callbacks: RoomClientCallbacks) {
     this.callbacks = { ...this.callbacks, ...callbacks };
+  }
+
+  getBufferedAmount(): number {
+    return this.ws && this.ws.readyState === WebSocket.OPEN ? this.ws.bufferedAmount : 0;
   }
 
   connect(roomCode: string, playerName: string, blueprint: RobotCADBlueprint) {
@@ -164,6 +220,8 @@ export class MultiplayerRoomClient {
         playerName: playerName.trim() || 'PLAYER',
         blueprint: sanitizeBlueprintForNetwork(blueprint),
       });
+      // Measure initial RTT right away instead of waiting 2 seconds
+      this.send({ type: 'ping', ts: performance.now() });
       this.pingTimer = window.setInterval(() => {
         this.send({ type: 'ping', ts: performance.now() });
       }, 2000);
@@ -173,8 +231,21 @@ export class MultiplayerRoomClient {
       try {
         const msg = JSON.parse(String(evt.data)) as Record<string, unknown>;
         const t = msg.type;
+        if (t === 'arena_pose') {
+          this.callbacks.onArenaPose?.(msg as unknown as ArenaPosePacket);
+          return;
+        }
+        if (t === 'guest_input') {
+          this.callbacks.onGuestInput?.(msg as unknown as GuestInputPacket);
+          return;
+        }
+        if (t === 'arena_hud') {
+          this.callbacks.onArenaHud?.(msg as unknown as ArenaHudPacket);
+          return;
+        }
         if (t === 'pong' && typeof msg.ts === 'number') {
           const rtt = Math.max(1, Math.round(performance.now() - msg.ts));
+          this.lastPingMs = rtt;
           this.callbacks.onPingMs?.(rtt);
           return;
         }
@@ -227,10 +298,6 @@ export class MultiplayerRoomClient {
         }
         if (t === 'rematch') {
           this.callbacks.onRematch?.(Number(msg.matchId || 0));
-          return;
-        }
-        if (t === 'guest_input') {
-          this.callbacks.onGuestInput?.(msg as unknown as GuestInputPacket);
           return;
         }
         if (t === 'arena_snapshot') {
@@ -300,8 +367,24 @@ export class MultiplayerRoomClient {
     this.send({ type: 'chat', text: cleaned.slice(0, 180) });
   }
 
-  sendGuestInput(packet: Omit<GuestInputPacket, 'type'>) {
-    this.send({ type: 'guest_input', ...packet });
+  sendGuestInput(packet: Omit<GuestInputPacket, 'type'>, important = true) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    // Skip non-critical keepalive packets if socket buffer is backed up (prevents queue lag)
+    if (!important && this.ws.bufferedAmount > 4096) return;
+    this.ws.send(JSON.stringify({ type: 'guest_input', ...packet }));
+  }
+
+  sendArenaPose(pose: Omit<ArenaPosePacket, 'type'>): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    // Backpressure guard: drop redundant pose frame instead of building TCP bufferbloat!
+    if (this.ws.bufferedAmount > 6144) return false;
+    this.ws.send(JSON.stringify({ type: 'arena_pose', ...pose }));
+    return true;
+  }
+
+  sendArenaHud(hud: Omit<ArenaHudPacket, 'type'>) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'arena_hud', ...hud }));
   }
 
   sendArenaSnapshot(snapshot: Omit<ArenaSnapshotPacket, 'type'>) {

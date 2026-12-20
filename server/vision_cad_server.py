@@ -975,6 +975,16 @@ async def safe_ws_send(ws: WebSocket, payload: Dict[str, Any]) -> bool:
         return False
 
 
+async def safe_ws_send_text(ws: WebSocket, raw_text: str) -> bool:
+    if ws.client_state != WebSocketState.CONNECTED:
+        return False
+    try:
+        await ws.send_text(raw_text)
+        return True
+    except Exception:
+        return False
+
+
 def make_chat_entry(
     sender_name: str,
     sender_role: str,
@@ -1161,8 +1171,27 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
 
     try:
         while True:
-            msg = await websocket.receive_json()
+            raw_text = await websocket.receive_text()
             slot.last_seen = time.time()
+
+            # Zero-parse hot-path relay for real-time 1v1 PvP frames (no JSON decode/re-encode overhead!)
+            if raw_text.startswith('{"type":"guest_input"'):
+                if room.guest is slot and room.host is not None:
+                    await safe_ws_send_text(room.host.ws, raw_text)
+                continue
+            if (
+                raw_text.startswith('{"type":"arena_pose"')
+                or raw_text.startswith('{"type":"arena_hud"')
+                or raw_text.startswith('{"type":"arena_snapshot"')
+            ):
+                if room.host is slot and room.guest is not None:
+                    await safe_ws_send_text(room.guest.ws, raw_text)
+                continue
+
+            try:
+                msg = json.loads(raw_text)
+            except Exception:
+                continue
             if not isinstance(msg, dict):
                 continue
             mtype = msg.get("type")
@@ -1289,15 +1318,15 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
                 await broadcast_room_state(room)
                 continue
 
-            # High-frequency real-time gameplay relay (zero mutation overhead!)
+            # Fallback relay if JSON key order bypassed fast-path prefix check
             if mtype == "guest_input" and room.guest is slot:
                 if room.host:
-                    await safe_ws_send(room.host.ws, msg)
+                    await safe_ws_send_text(room.host.ws, raw_text)
                 continue
 
-            if mtype == "arena_snapshot" and room.host is slot:
+            if mtype in ("arena_pose", "arena_hud", "arena_snapshot") and room.host is slot:
                 if room.guest:
-                    await safe_ws_send(room.guest.ws, msg)
+                    await safe_ws_send_text(room.guest.ws, raw_text)
                 continue
 
     except WebSocketDisconnect:

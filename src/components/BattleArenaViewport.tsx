@@ -19,7 +19,10 @@ import {
 } from '../cad/combatDamage';
 import { ConvexPolyhedronShape } from '../physics/core/Shape';
 import {
+  ArenaHudPacket,
+  ArenaPosePacket,
   ArenaSnapshotPacket,
+  CompactRobotPose,
   GuestInputPacket,
   MultiplayerRoomClient,
 } from '../multiplayer/roomClient';
@@ -171,9 +174,12 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
       const k = e.key.toLowerCase();
       if (['w', 'a', 's', 'd', ' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
         e.preventDefault();
+        // Ignore OS key-repeat events so holding W or Space never floods WebSocket or toggles spinners!
+        if (e.repeat) return;
         if (k === ' ') triggerWeaponRef.current();
+        const wasDown = keysRef.current.has(k);
         keysRef.current.add(k);
-        flushGuestInputRef.current();
+        if (!wasDown) flushGuestInputRef.current();
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -262,7 +268,9 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     scene.add(ring);
 
     // 1. Spawn BOTH Player CAD Robot AND Rival Enemy CAD Robot into our 3D PhysicsWorld!
-    // In 'guest' mode, Host is authoritative for physics; Guest uses world only for static arena geometry.
+    // In 'host' mode, Host runs authoritative 60Hz physics.
+    // In 'guest' mode, Guest runs local 60Hz Client-Side Prediction (CSP) on its own robot (enemyChassis)
+    // and smoothly reconciles against Host's compact authoritative pose stream for 0ms responsive driving!
     const world = new PhysicsWorld();
     const activeEnemyBp = enemyBlueprint ?? blueprint;
     const arena = spawnCADBlueprintArena(
@@ -270,20 +278,35 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
       multiplayerMode === 'guest' ? activeEnemyBp : blueprint,
       multiplayerMode === 'guest' ? blueprint : activeEnemyBp
     );
-    if (multiplayerMode === 'host') {
+    if (multiplayerMode === 'host' || multiplayerMode === 'guest') {
       arena.setEnemyManualControl(true);
     }
 
     let guestWeaponTriggerSeq = 0;
+    let guestInputSeq = 0;
+    let lastGuestInputSeq = 0;
+    let guestInputDirty = false;
     let lastHandledGuestTriggerSeq = 0;
     let remoteGuestLeft = 0;
     let remoteGuestRight = 0;
     let latestSnapshot: ArenaSnapshotPacket | null = null;
+    let latestPose: ArenaPosePacket | null = null;
+    let latestPoseSeq = -1;
+    let latestPoseRecvMs = 0;
+    let latestHud: ArenaHudPacket | null = null;
+    let guestReconcilePending: ArenaPosePacket | null = null;
+    let guestLocalWeaponDisabled = false;
+    let guestLocalActuatorActiveUntil = 0;
 
     if (multiplayerMode === 'guest') {
       triggerWeaponRef.current = () => {
         guestWeaponTriggerSeq++;
         flushGuestInputRef.current();
+        // Immediate 0ms local weapon actuation prediction on Guest!
+        if (!guestLocalWeaponDisabled) {
+          arena.triggerEnemyWeaponAction();
+          guestLocalActuatorActiveUntil = performance.now() + 420;
+        }
       };
     } else {
       triggerWeaponRef.current = arena.triggerWeaponAction;
@@ -294,14 +317,30 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         onGuestInput: (pkt: GuestInputPacket) => {
           remoteGuestLeft = Math.max(-1, Math.min(1, pkt.left));
           remoteGuestRight = Math.max(-1, Math.min(1, pkt.right));
+          if (typeof pkt.inputSeq === 'number' && pkt.inputSeq > lastGuestInputSeq) {
+            lastGuestInputSeq = pkt.inputSeq;
+          }
           if (pkt.weaponTriggerSeq > lastHandledGuestTriggerSeq) {
             lastHandledGuestTriggerSeq = pkt.weaponTriggerSeq;
             arena.triggerEnemyWeaponAction();
           }
+          guestInputDirty = true;
         },
       });
     } else if (multiplayerMode === 'guest' && roomClientRef.current) {
       roomClientRef.current.setCallbacks({
+        onArenaPose: (pose: ArenaPosePacket) => {
+          if (pose.matchId !== matchId) return;
+          if (pose.seq <= latestPoseSeq) return;
+          latestPoseSeq = pose.seq;
+          latestPose = pose;
+          latestPoseRecvMs = performance.now();
+          guestReconcilePending = pose;
+        },
+        onArenaHud: (hud: ArenaHudPacket) => {
+          if (hud.matchId !== matchId) return;
+          latestHud = hud;
+        },
         onArenaSnapshot: (snap: ArenaSnapshotPacket) => {
           latestSnapshot = snap;
         },
@@ -373,8 +412,10 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     scene.add(debrisGroup);
     const debrisPieces: FlyingDebrisPiece[] = [];
     const detachedLogs: DetachedLogEntry[] = [];
+    let detachmentEventCounter = 0;
 
     const spawnDetachedDebris = (events: DetachedDebrisEvent[], side: 'player' | 'enemy') => {
+      if (events.length > 0) detachmentEventCounter++;
       const now = new Date();
       const ts = `${now.getMinutes().toString().padStart(2, '0')}:${now
         .getSeconds()
@@ -486,6 +527,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     };
 
     world.onImpacts((events) => {
+      // In Guest mode, Host is 100% authoritative for damage, armor detachment & KO!
+      if (multiplayerMode === 'guest') return;
       for (const ev of events) {
         const tagA = ev.colliderA.tag ?? '';
         const tagB = ev.colliderB.tag ?? '';
@@ -664,10 +707,68 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     let enemyWheelR = 0;
     let snapshotSeq = 0;
     let lastSentGuestKeySig = '';
+    let lastGuestKeepaliveMs = 0;
+    let lastBroadcastDetachCounter = -1;
+    let lastBroadcastWinner: 'none' | 'player' | 'enemy' = 'none';
     const guestMirroredDetachedP1 = new Set<string>();
     const guestMirroredDetachedP2 = new Set<string>();
     const tmpTargetPos = new THREE.Vector3();
     const tmpTargetQuat = new THREE.Quaternion();
+    const tmpDeltaQuat = new THREE.Quaternion();
+    const tmpRefQuat = new THREE.Quaternion();
+    const tmpHostQuat = new THREE.Quaternion();
+    const tmpCurQuat = new THREE.Quaternion();
+    const tmpAxis = new THREE.Vector3();
+
+    interface GuestHistorySample {
+      ts: number;
+      inputSeq: number;
+      px: number;
+      py: number;
+      pz: number;
+      qx: number;
+      qy: number;
+      qz: number;
+      qw: number;
+      vx: number;
+      vy: number;
+      vz: number;
+    }
+    const guestHistory: GuestHistorySample[] = [];
+    let guestAccumulator = 0;
+
+    const r3 = (n: number) => Math.round(n * 1000) / 1000;
+    const packCompactPose = (
+      chassis: import('../physics/core/RigidBody').RigidBody,
+      weapon: import('../physics/core/RigidBody').RigidBody,
+      wL: number,
+      wR: number,
+      wA: number
+    ): CompactRobotPose => [
+      r3(chassis.position.x),
+      r3(chassis.position.y),
+      r3(chassis.position.z),
+      r3(chassis.orientation.x),
+      r3(chassis.orientation.y),
+      r3(chassis.orientation.z),
+      r3(chassis.orientation.w),
+      r3(chassis.linearVelocity.x),
+      r3(chassis.linearVelocity.y),
+      r3(chassis.linearVelocity.z),
+      r3(chassis.angularVelocity.x),
+      r3(chassis.angularVelocity.y),
+      r3(chassis.angularVelocity.z),
+      r3(weapon.position.x),
+      r3(weapon.position.y),
+      r3(weapon.position.z),
+      r3(weapon.orientation.x),
+      r3(weapon.orientation.y),
+      r3(weapon.orientation.z),
+      r3(weapon.orientation.w),
+      r3(wL),
+      r3(wR),
+      r3(wA),
+    ];
 
     const computeLocalDrive = () => {
       const hasKey = (k: string, alt?: string) =>
@@ -689,20 +790,24 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
       };
     };
 
-    // Immediate zero-lag Guest input sender (called from keydown/keyup AND 30Hz heartbeat)
+    // Immediate zero-lag Guest input sender (fires instantly on key press/release, never floods on idle!)
     flushGuestInputRef.current = () => {
       if (multiplayerMode !== 'guest' || !roomClientRef.current) return;
       const { left, right } = computeLocalDrive();
-      const mergedKeys = Array.from(
-        new Set([...keysRef.current, ...virtualKeysRef.current])
+      const keySig = `${left.toFixed(2)}|${right.toFixed(2)}|${guestWeaponTriggerSeq}`;
+      if (keySig === lastSentGuestKeySig) return;
+      lastSentGuestKeySig = keySig;
+      guestInputSeq++;
+      lastGuestKeepaliveMs = performance.now();
+      roomClientRef.current.sendGuestInput(
+        {
+          inputSeq: guestInputSeq,
+          left,
+          right,
+          weaponTriggerSeq: guestWeaponTriggerSeq,
+        },
+        true
       );
-      lastSentGuestKeySig = `${left.toFixed(2)}|${right.toFixed(2)}|${guestWeaponTriggerSeq}`;
-      roomClientRef.current.sendGuestInput({
-        left,
-        right,
-        weaponTriggerSeq: guestWeaponTriggerSeq,
-        activeKeys: mergedKeys,
-      });
     };
 
     // Reusable 60Hz Authoritative Physics Step + 30Hz PvP Snapshot Broadcaster
@@ -810,92 +915,70 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         );
       }
 
-      // Broadcast 30Hz authoritative 3D snapshot to PvP Guest (works EVEN when Host tab is in background!)
+      // Broadcast ultra-compact (~320B) 30Hz Pose Packet (PLUS instant turnaround whenever Guest input changes!)
+      // and separate low-frequency (~5Hz or on-event) HUD/Damage packet -> ~90% less WebSocket bandwidth!
       simTickCount++;
-      if (multiplayerMode === 'host' && roomClientRef.current && simTickCount % 2 === 0) {
-        const pDmgNet = builtPlayer.getDamageSummary();
-        const eDmgNet = builtEnemy.getDamageSummary();
-        snapshotSeq++;
-        roomClientRef.current.sendArenaSnapshot({
-          seq: snapshotSeq,
-          matchId,
-          host: {
-            pos: [
-              arena.playerChassis.position.x,
-              arena.playerChassis.position.y,
-              arena.playerChassis.position.z,
-            ],
-            quat: [
-              arena.playerChassis.orientation.x,
-              arena.playerChassis.orientation.y,
-              arena.playerChassis.orientation.z,
-              arena.playerChassis.orientation.w,
-            ],
-            weaponPos: [
-              arena.playerWeaponBody.position.x,
-              arena.playerWeaponBody.position.y,
-              arena.playerWeaponBody.position.z,
-            ],
-            weaponQuat: [
-              arena.playerWeaponBody.orientation.x,
-              arena.playerWeaponBody.orientation.y,
-              arena.playerWeaponBody.orientation.z,
-              arena.playerWeaponBody.orientation.w,
-            ],
-            wheelL: wheelAngleL,
-            wheelR: wheelAngleR,
-            weaponAngle: arena.playerWeaponJoint.currentAngle,
-            freeformAngles: {},
-            detachedIds: builtPlayer.parts.filter((p) => p.detached).map((p) => p.id),
-            hp: pDmgNet.hpRemaining,
-            maxHp: pDmgNet.hpMax,
-            speed: arena.playerChassis.linearVelocity.length(),
-            weaponRpm: arena.getWeaponActiveRpm(),
-            weaponEnergyJ: arena.getWeaponEnergyJ(),
-            damage: pDmgNet,
-            immob: playerImmob,
-          },
-          guest: {
-            pos: [
-              arena.enemyChassis.position.x,
-              arena.enemyChassis.position.y,
-              arena.enemyChassis.position.z,
-            ],
-            quat: [
-              arena.enemyChassis.orientation.x,
-              arena.enemyChassis.orientation.y,
-              arena.enemyChassis.orientation.z,
-              arena.enemyChassis.orientation.w,
-            ],
-            weaponPos: [
-              arena.enemyWeaponBody.position.x,
-              arena.enemyWeaponBody.position.y,
-              arena.enemyWeaponBody.position.z,
-            ],
-            weaponQuat: [
-              arena.enemyWeaponBody.orientation.x,
-              arena.enemyWeaponBody.orientation.y,
-              arena.enemyWeaponBody.orientation.z,
-              arena.enemyWeaponBody.orientation.w,
-            ],
-            wheelL: enemyWheelL,
-            wheelR: enemyWheelR,
-            weaponAngle: arena.enemyWeaponJoint.currentAngle,
-            freeformAngles: {},
-            detachedIds: builtEnemy.parts.filter((p) => p.detached).map((p) => p.id),
-            hp: eDmgNet.hpRemaining,
-            maxHp: eDmgNet.hpMax,
-            speed: arena.enemyChassis.linearVelocity.length(),
-            weaponRpm: arena.getEnemyWeaponActiveRpm(),
-            weaponEnergyJ: arena.getEnemyWeaponEnergyJ(),
-            damage: eDmgNet,
-            immob: enemyImmob,
-          },
-          winner: matchWinner,
-          koReason,
-          detachedLogs: [...detachedLogs],
-          recentImpacts: [...recentImpacts],
-        });
+      if (multiplayerMode === 'host' && roomClientRef.current) {
+        if (simTickCount % 2 === 0 || guestInputDirty) {
+          guestInputDirty = false;
+          snapshotSeq++;
+          roomClientRef.current.sendArenaPose({
+            seq: snapshotSeq,
+            matchId,
+            ackInputSeq: lastGuestInputSeq,
+            h: packCompactPose(
+              arena.playerChassis,
+              arena.playerWeaponBody,
+              wheelAngleL,
+              wheelAngleR,
+              arena.playerWeaponJoint.currentAngle
+            ),
+            g: packCompactPose(
+              arena.enemyChassis,
+              arena.enemyWeaponBody,
+              enemyWheelL,
+              enemyWheelR,
+              arena.enemyWeaponJoint.currentAngle
+            ),
+          });
+        }
+
+        const hudUrgent =
+          detachmentEventCounter !== lastBroadcastDetachCounter ||
+          matchWinner !== lastBroadcastWinner;
+        if (simTickCount % 12 === 0 || hudUrgent) {
+          lastBroadcastDetachCounter = detachmentEventCounter;
+          lastBroadcastWinner = matchWinner;
+          const pDmgNet = builtPlayer.getDamageSummary();
+          const eDmgNet = builtEnemy.getDamageSummary();
+          roomClientRef.current.sendArenaHud({
+            matchId,
+            host: {
+              detachedIds: builtPlayer.parts.filter((p) => p.detached).map((p) => p.id),
+              hp: pDmgNet.hpRemaining,
+              maxHp: pDmgNet.hpMax,
+              speed: r3(arena.playerChassis.linearVelocity.length()),
+              weaponRpm: Math.round(arena.getWeaponActiveRpm()),
+              weaponEnergyJ: Math.round(arena.getWeaponEnergyJ()),
+              damage: pDmgNet,
+              immob: playerImmob,
+            },
+            guest: {
+              detachedIds: builtEnemy.parts.filter((p) => p.detached).map((p) => p.id),
+              hp: eDmgNet.hpRemaining,
+              maxHp: eDmgNet.hpMax,
+              speed: r3(arena.enemyChassis.linearVelocity.length()),
+              weaponRpm: Math.round(arena.getEnemyWeaponActiveRpm()),
+              weaponEnergyJ: Math.round(arena.getEnemyWeaponEnergyJ()),
+              damage: eDmgNet,
+              immob: enemyImmob,
+            },
+            winner: matchWinner,
+            koReason,
+            detachedLogs: [...detachedLogs],
+            recentImpacts: [...recentImpacts],
+          });
+        }
       }
     };
 
@@ -928,81 +1011,56 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
       lastTime = now;
 
       if (multiplayerMode === 'guest') {
-        // === ONLINE 1v1 PvP GUEST CLIENT: Send live controls & smoothly interpolate Host's 30Hz physics snapshot ===
+        // === ONLINE 1v1 PvP GUEST CLIENT: 0ms Client-Side Prediction (CSP) + Historical Reconciliation ===
         const { left: localLeft, right: localRight } = computeLocalDrive();
-        const mergedKeys = Array.from(
-          new Set([...keysRef.current, ...virtualKeysRef.current])
-        );
         const keySig = `${localLeft.toFixed(2)}|${localRight.toFixed(2)}|${guestWeaponTriggerSeq}`;
-        if (
-          roomClientRef.current &&
-          (keySig !== lastSentGuestKeySig || frame % 2 === 0)
-        ) {
-          lastSentGuestKeySig = keySig;
-          roomClientRef.current.sendGuestInput({
-            left: localLeft,
-            right: localRight,
-            weaponTriggerSeq: guestWeaponTriggerSeq,
-            activeKeys: mergedKeys,
-          });
+        const isMovingInput = Math.abs(localLeft) > 0.01 || Math.abs(localRight) > 0.01;
+        const keepaliveIntervalMs = isMovingInput ? 100 : 400;
+
+        if (roomClientRef.current) {
+          if (keySig !== lastSentGuestKeySig) {
+            lastSentGuestKeySig = keySig;
+            guestInputSeq++;
+            lastGuestKeepaliveMs = now;
+            roomClientRef.current.sendGuestInput(
+              {
+                inputSeq: guestInputSeq,
+                left: localLeft,
+                right: localRight,
+                weaponTriggerSeq: guestWeaponTriggerSeq,
+              },
+              true
+            );
+          } else if (now - lastGuestKeepaliveMs >= keepaliveIntervalMs) {
+            lastGuestKeepaliveMs = now;
+            roomClientRef.current.sendGuestInput(
+              {
+                inputSeq: guestInputSeq,
+                left: localLeft,
+                right: localRight,
+                weaponTriggerSeq: guestWeaponTriggerSeq,
+              },
+              false
+            );
+          }
         }
 
-        if (latestSnapshot) {
-          const snap = latestSnapshot;
-          const mySnap = snap.guest; // Guest's own robot!
-          const oppSnap = snap.host; // Host's robot!
-          const lerpAlpha = Math.min(1, rawDt * 24);
+        // 1. Apply HUD/Damage/Detachment updates from Host (5Hz or instant on detach/KO)
+        const activeHud = latestHud;
+        if (activeHud) {
+          const myHud = activeHud.guest;
+          const oppHud = activeHud.host;
 
-          // Smoothly apply Guest's own robot pose
-          tmpTargetPos.set(mySnap.pos[0], mySnap.pos[1], mySnap.pos[2]);
-          tmpTargetQuat.set(mySnap.quat[0], mySnap.quat[1], mySnap.quat[2], mySnap.quat[3]);
-          builtPlayer.chassisGroup.position.lerp(tmpTargetPos, lerpAlpha);
-          builtPlayer.chassisGroup.quaternion.slerp(tmpTargetQuat, lerpAlpha);
-
-          tmpTargetPos.set(mySnap.weaponPos[0], mySnap.weaponPos[1], mySnap.weaponPos[2]);
-          tmpTargetQuat.set(
-            mySnap.weaponQuat[0],
-            mySnap.weaponQuat[1],
-            mySnap.weaponQuat[2],
-            mySnap.weaponQuat[3]
-          );
-          builtPlayer.weaponGroup.position.lerp(tmpTargetPos, lerpAlpha);
-          builtPlayer.weaponGroup.quaternion.slerp(tmpTargetQuat, lerpAlpha);
-          builtPlayer.setWheelAngles(mySnap.wheelL, mySnap.wheelR);
-          if (blueprint.weaponType === 'pneumatic-flipper') {
-            builtPlayer.updateFlipperPistons(Math.max(0, mySnap.weaponAngle));
+          if (myHud.damage) {
+            arena.enemyDrive.wheelsIntact = [...myHud.damage.wheelsIntact];
+            arena.enemyDrive.powerAlive = myHud.damage.byCategory['frame-chassis'].hpPct > 0;
+            if (myHud.damage.weaponDestroyed && !guestLocalWeaponDisabled) {
+              guestLocalWeaponDisabled = true;
+              disableDestroyedWeaponPhysics('enemy');
+            }
           }
-          if (builtPlayer.weaponTipRotor && !(mySnap.damage?.weaponDestroyed ?? false)) {
-            builtPlayer.weaponTipRotor.rotation.x += 0.58;
-          }
-          builtPlayer.updateFreeformJoints(rawDt, !(mySnap.damage?.weaponDestroyed ?? false), true);
 
-          // Smoothly apply Host's robot pose
-          tmpTargetPos.set(oppSnap.pos[0], oppSnap.pos[1], oppSnap.pos[2]);
-          tmpTargetQuat.set(oppSnap.quat[0], oppSnap.quat[1], oppSnap.quat[2], oppSnap.quat[3]);
-          builtEnemy.chassisGroup.position.lerp(tmpTargetPos, lerpAlpha);
-          builtEnemy.chassisGroup.quaternion.slerp(tmpTargetQuat, lerpAlpha);
-
-          tmpTargetPos.set(oppSnap.weaponPos[0], oppSnap.weaponPos[1], oppSnap.weaponPos[2]);
-          tmpTargetQuat.set(
-            oppSnap.weaponQuat[0],
-            oppSnap.weaponQuat[1],
-            oppSnap.weaponQuat[2],
-            oppSnap.weaponQuat[3]
-          );
-          builtEnemy.weaponGroup.position.lerp(tmpTargetPos, lerpAlpha);
-          builtEnemy.weaponGroup.quaternion.slerp(tmpTargetQuat, lerpAlpha);
-          builtEnemy.setWheelAngles(oppSnap.wheelL, oppSnap.wheelR);
-          if (activeEnemyBp.weaponType === 'pneumatic-flipper') {
-            builtEnemy.updateFlipperPistons(Math.max(0, oppSnap.weaponAngle));
-          }
-          if (builtEnemy.weaponTipRotor && !(oppSnap.damage?.weaponDestroyed ?? false)) {
-            builtEnemy.weaponTipRotor.rotation.x += 0.58;
-          }
-          builtEnemy.updateFreeformJoints(rawDt, !(oppSnap.damage?.weaponDestroyed ?? false), true);
-
-          // Mirror newly detached 3D armor/wheel/weapon debris on Guest with flying pieces + sparks!
-          for (const pid of mySnap.detachedIds) {
+          for (const pid of myHud.detachedIds) {
             if (!guestMirroredDetachedP2.has(pid)) {
               guestMirroredDetachedP2.add(pid);
               const ev = builtPlayer.detachPartById(pid);
@@ -1014,14 +1072,18 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
                   sparkGroup.add(m);
                   sparks.push({
                     mesh: m,
-                    vel: new THREE.Vector3((Math.random() - 0.5) * 9, Math.random() * 6 + 2, (Math.random() - 0.5) * 9),
+                    vel: new THREE.Vector3(
+                      (Math.random() - 0.5) * 9,
+                      Math.random() * 6 + 2,
+                      (Math.random() - 0.5) * 9
+                    ),
                     life: 0.4,
                   });
                 }
               }
             }
           }
-          for (const pid of oppSnap.detachedIds) {
+          for (const pid of oppHud.detachedIds) {
             if (!guestMirroredDetachedP1.has(pid)) {
               guestMirroredDetachedP1.add(pid);
               const ev = builtEnemy.detachPartById(pid);
@@ -1033,7 +1095,11 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
                   sparkGroup.add(m);
                   sparks.push({
                     mesh: m,
-                    vel: new THREE.Vector3((Math.random() - 0.5) * 9, Math.random() * 6 + 2, (Math.random() - 0.5) * 9),
+                    vel: new THREE.Vector3(
+                      (Math.random() - 0.5) * 9,
+                      Math.random() * 6 + 2,
+                      (Math.random() - 0.5) * 9
+                    ),
                     life: 0.4,
                   });
                 }
@@ -1041,14 +1107,294 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
             }
           }
 
-          // Flip Host's winner perspective to Guest's local perspective!
           matchWinner =
-            snap.winner === 'player'
+            activeHud.winner === 'player'
               ? 'enemy'
-              : snap.winner === 'enemy'
+              : activeHud.winner === 'enemy'
               ? 'player'
               : 'none';
-          koReason = snap.koReason;
+          koReason = activeHud.koReason;
+        }
+
+        // 2. Reconcile Guest's local predicted physics body against Host's newly arrived compact pose!
+        if (guestReconcilePending) {
+          const hg = guestReconcilePending.g;
+          guestReconcilePending = null;
+
+          const rttMs = Math.min(340, Math.max(20, roomClientRef.current?.lastPingMs ?? 60));
+          const halfRttSec = Math.min(0.15, (rttMs * 0.5) / 1000);
+          const matchTargetTs = now - rttMs;
+
+          // Find historical predicted state matching Host's authoritative timestamp (prevents rubber-banding!)
+          let refSample: GuestHistorySample | null = null;
+          let bestDiff = Infinity;
+          for (let i = guestHistory.length - 1; i >= 0; i--) {
+            const s = guestHistory[i];
+            const d = Math.abs(s.ts - matchTargetTs);
+            if (d < bestDiff) {
+              bestDiff = d;
+              refSample = s;
+            } else if (s.ts < matchTargetTs - 80) {
+              break;
+            }
+          }
+
+          const refPx = refSample ? refSample.px : arena.enemyChassis.position.x;
+          const refPy = refSample ? refSample.py : arena.enemyChassis.position.y;
+          const refPz = refSample ? refSample.pz : arena.enemyChassis.position.z;
+          const refVx = refSample ? refSample.vx : arena.enemyChassis.linearVelocity.x;
+          const refVy = refSample ? refSample.vy : arena.enemyChassis.linearVelocity.y;
+          const refVz = refSample ? refSample.vz : arena.enemyChassis.linearVelocity.z;
+
+          const errX = hg[0] - refPx;
+          const errY = hg[1] - refPy;
+          const errZ = hg[2] - refPz;
+          const errDist = Math.hypot(errX, errY, errZ);
+          const velErr = Math.hypot(hg[7] - refVx, hg[8] - refVy, hg[9] - refVz);
+          const hostUpY = 1 - 2 * (hg[3] * hg[3] + hg[5] * hg[5]);
+          const localUpY = arena.enemyChassis.orientation.rotateVec3(Vec3.unitY()).y;
+
+          const severeShock =
+            errDist > 1.35 ||
+            Math.abs(errY) > 0.3 ||
+            velErr > 3.6 ||
+            Math.abs(hostUpY - localUpY) > 0.24;
+
+          tmpHostQuat.set(hg[3], hg[4], hg[5], hg[6]).normalize();
+          tmpCurQuat.set(
+            arena.enemyChassis.orientation.x,
+            arena.enemyChassis.orientation.y,
+            arena.enemyChassis.orientation.z,
+            arena.enemyChassis.orientation.w
+          );
+
+          if (severeShock) {
+            // Major hit / flipper launch / heavy wall collision: snap smoothly to Host's authoritative trajectory!
+            const blend = errDist > 2.4 ? 0.9 : 0.58;
+            const extX = hg[0] + hg[7] * halfRttSec;
+            const extY = Math.max(0.16, hg[1] + hg[8] * halfRttSec);
+            const extZ = hg[2] + hg[9] * halfRttSec;
+            const dx = (extX - arena.enemyChassis.position.x) * blend;
+            const dy = (extY - arena.enemyChassis.position.y) * blend;
+            const dz = (extZ - arena.enemyChassis.position.z) * blend;
+            arena.enemyChassis.position.x += dx;
+            arena.enemyChassis.position.y += dy;
+            arena.enemyChassis.position.z += dz;
+            arena.enemyWeaponBody.position.x += dx;
+            arena.enemyWeaponBody.position.y += dy;
+            arena.enemyWeaponBody.position.z += dz;
+            arena.enemyChassis.linearVelocity.x += (hg[7] - arena.enemyChassis.linearVelocity.x) * 0.65;
+            arena.enemyChassis.linearVelocity.y += (hg[8] - arena.enemyChassis.linearVelocity.y) * 0.65;
+            arena.enemyChassis.linearVelocity.z += (hg[9] - arena.enemyChassis.linearVelocity.z) * 0.65;
+            arena.enemyChassis.angularVelocity.x += (hg[10] - arena.enemyChassis.angularVelocity.x) * 0.55;
+            arena.enemyChassis.angularVelocity.y += (hg[11] - arena.enemyChassis.angularVelocity.y) * 0.55;
+            arena.enemyChassis.angularVelocity.z += (hg[12] - arena.enemyChassis.angularVelocity.z) * 0.55;
+            tmpCurQuat.slerp(tmpHostQuat, blend).normalize();
+            arena.enemyChassis.orientation.x = tmpCurQuat.x;
+            arena.enemyChassis.orientation.y = tmpCurQuat.y;
+            arena.enemyChassis.orientation.z = tmpCurQuat.z;
+            arena.enemyChassis.orientation.w = tmpCurQuat.w;
+            // Reset history so next frame compares against the reconciled post-impact state
+            guestHistory.length = 0;
+          } else if (!isMovingInput && Math.hypot(hg[7], hg[9]) < 0.18 && arena.enemyChassis.linearVelocity.length() < 0.3) {
+            // Stationary convergence -> zero steady-state offset!
+            const dx = (hg[0] - arena.enemyChassis.position.x) * 0.22;
+            const dy = (hg[1] - arena.enemyChassis.position.y) * 0.22;
+            const dz = (hg[2] - arena.enemyChassis.position.z) * 0.22;
+            arena.enemyChassis.position.x += dx;
+            arena.enemyChassis.position.y += dy;
+            arena.enemyChassis.position.z += dz;
+            arena.enemyWeaponBody.position.x += dx;
+            arena.enemyWeaponBody.position.y += dy;
+            arena.enemyWeaponBody.position.z += dz;
+            tmpCurQuat.slerp(tmpHostQuat, 0.22).normalize();
+            arena.enemyChassis.orientation.x = tmpCurQuat.x;
+            arena.enemyChassis.orientation.y = tmpCurQuat.y;
+            arena.enemyChassis.orientation.z = tmpCurQuat.z;
+            arena.enemyChassis.orientation.w = tmpCurQuat.w;
+          } else if (errDist > 0.04) {
+            // Smooth historical drift correction (keeps W/A/S/D feeling 0ms instant with zero snap-back!)
+            const corr = errDist > 0.5 ? 0.2 : 0.11;
+            const dx = errX * corr;
+            const dy = errY * corr;
+            const dz = errZ * corr;
+            arena.enemyChassis.position.x += dx;
+            arena.enemyChassis.position.y += dy;
+            arena.enemyChassis.position.z += dz;
+            arena.enemyWeaponBody.position.x += dx;
+            arena.enemyWeaponBody.position.y += dy;
+            arena.enemyWeaponBody.position.z += dz;
+            arena.enemyChassis.linearVelocity.x += (hg[7] - refVx) * 0.12;
+            arena.enemyChassis.linearVelocity.z += (hg[9] - refVz) * 0.12;
+            if (refSample) {
+              tmpRefQuat.set(refSample.qx, refSample.qy, refSample.qz, refSample.qw).normalize();
+              tmpDeltaQuat.copy(tmpHostQuat).multiply(tmpRefQuat.invert()).normalize();
+              tmpTargetQuat.copy(tmpDeltaQuat).multiply(tmpCurQuat).normalize();
+              tmpCurQuat.slerp(tmpTargetQuat, 0.14).normalize();
+              arena.enemyChassis.orientation.x = tmpCurQuat.x;
+              arena.enemyChassis.orientation.y = tmpCurQuat.y;
+              arena.enemyChassis.orientation.z = tmpCurQuat.z;
+              arena.enemyChassis.orientation.w = tmpCurQuat.w;
+            }
+          }
+        }
+
+        // 3. Sync Host's robot body in Guest's local world using dead-reckoning so collisions stay physical!
+        if (latestPose) {
+          const hh = latestPose.h;
+          const ageSec = Math.min(0.085, Math.max(0, (now - latestPoseRecvMs) / 1000));
+          const oppPx = hh[0] + hh[7] * ageSec;
+          const oppPy = Math.max(0.14, hh[1] + hh[8] * ageSec);
+          const oppPz = hh[2] + hh[9] * ageSec;
+
+          tmpTargetQuat.set(hh[3], hh[4], hh[5], hh[6]).normalize();
+          const avMag = Math.hypot(hh[10], hh[11], hh[12]);
+          if (avMag > 0.02 && ageSec > 0) {
+            tmpAxis.set(hh[10] / avMag, hh[11] / avMag, hh[12] / avMag);
+            tmpDeltaQuat.setFromAxisAngle(tmpAxis, avMag * ageSec);
+            tmpTargetQuat.premultiply(tmpDeltaQuat).normalize();
+          }
+
+          arena.playerChassis.position.set(oppPx, oppPy, oppPz);
+          arena.playerChassis.orientation.x = tmpTargetQuat.x;
+          arena.playerChassis.orientation.y = tmpTargetQuat.y;
+          arena.playerChassis.orientation.z = tmpTargetQuat.z;
+          arena.playerChassis.orientation.w = tmpTargetQuat.w;
+          arena.playerChassis.linearVelocity.set(hh[7], hh[8], hh[9]);
+          arena.playerChassis.angularVelocity.set(hh[10], hh[11], hh[12]);
+          arena.playerWeaponBody.position.set(
+            hh[13] + hh[7] * ageSec,
+            hh[14] + hh[8] * ageSec,
+            hh[15] + hh[9] * ageSec
+          );
+          arena.playerWeaponBody.orientation.x = hh[16];
+          arena.playerWeaponBody.orientation.y = hh[17];
+          arena.playerWeaponBody.orientation.z = hh[18];
+          arena.playerWeaponBody.orientation.w = hh[19];
+          arena.playerWeaponBody.linearVelocity.set(hh[7], hh[8], hh[9]);
+          arena.playerDrive.input.left = 0;
+          arena.playerDrive.input.right = 0;
+
+          // Smoothly render Host's robot mesh (builtEnemy) at 60fps with dead-reckoning!
+          const oppAlpha = 1 - Math.exp(-28 * rawDt);
+          tmpTargetPos.set(oppPx, oppPy, oppPz);
+          if (builtEnemy.chassisGroup.position.distanceTo(tmpTargetPos) > 2.2) {
+            builtEnemy.chassisGroup.position.copy(tmpTargetPos);
+            builtEnemy.chassisGroup.quaternion.copy(tmpTargetQuat);
+          } else {
+            builtEnemy.chassisGroup.position.lerp(tmpTargetPos, oppAlpha);
+            builtEnemy.chassisGroup.quaternion.slerp(tmpTargetQuat, oppAlpha);
+          }
+
+          tmpTargetPos.set(hh[13] + hh[7] * ageSec, hh[14] + hh[8] * ageSec, hh[15] + hh[9] * ageSec);
+          tmpTargetQuat.set(hh[16], hh[17], hh[18], hh[19]).normalize();
+          if (builtEnemy.weaponGroup.position.distanceTo(tmpTargetPos) > 2.2) {
+            builtEnemy.weaponGroup.position.copy(tmpTargetPos);
+            builtEnemy.weaponGroup.quaternion.copy(tmpTargetQuat);
+          } else {
+            builtEnemy.weaponGroup.position.lerp(tmpTargetPos, oppAlpha);
+            builtEnemy.weaponGroup.quaternion.slerp(tmpTargetQuat, oppAlpha);
+          }
+          builtEnemy.setWheelAngles(hh[20], hh[21]);
+          if (activeEnemyBp.weaponType === 'pneumatic-flipper') {
+            builtEnemy.updateFlipperPistons(Math.max(0, hh[22]));
+          }
+          const oppWpnDead = activeHud?.host.damage?.weaponDestroyed ?? false;
+          if (builtEnemy.weaponTipRotor && !oppWpnDead) {
+            builtEnemy.weaponTipRotor.rotation.x += 0.58;
+          }
+          builtEnemy.updateFreeformJoints(rawDt, !oppWpnDead, true);
+        }
+
+        // 4. Step Guest's own local 60Hz predicted robot (0ms instant response to W/A/S/D & Space!)
+        if (matchWinner === 'none') {
+          arena.setEnemyManualInput(localLeft, localRight);
+        } else {
+          arena.setEnemyManualInput(0, 0);
+        }
+
+        guestAccumulator += rawDt;
+        let gSteps = 0;
+        while (guestAccumulator >= FIXED_DT && gSteps < 3) {
+          world.step(FIXED_DT);
+          guestAccumulator -= FIXED_DT;
+          gSteps++;
+
+          // Spin Guest's 4 wheels locally at 60Hz
+          const gFwd = arena.enemyChassis.orientation.rotateVec3(new Vec3(0, 0, -1));
+          const gvFwd = arena.enemyChassis.linearVelocity.dot(gFwd);
+          const gYaw = arena.enemyChassis.angularVelocity.y;
+          const gHalfTrack = blueprint.chassisWidth * 0.55;
+          enemyWheelL -= ((gvFwd - gYaw * gHalfTrack) / Math.max(0.15, blueprint.wheelRadius)) * FIXED_DT;
+          enemyWheelR -= ((gvFwd + gYaw * gHalfTrack) / Math.max(0.15, blueprint.wheelRadius)) * FIXED_DT;
+
+          guestHistory.push({
+            ts: now,
+            inputSeq: guestInputSeq,
+            px: arena.enemyChassis.position.x,
+            py: arena.enemyChassis.position.y,
+            pz: arena.enemyChassis.position.z,
+            qx: arena.enemyChassis.orientation.x,
+            qy: arena.enemyChassis.orientation.y,
+            qz: arena.enemyChassis.orientation.z,
+            qw: arena.enemyChassis.orientation.w,
+            vx: arena.enemyChassis.linearVelocity.x,
+            vy: arena.enemyChassis.linearVelocity.y,
+            vz: arena.enemyChassis.linearVelocity.z,
+          });
+          if (guestHistory.length > 90) guestHistory.shift();
+        }
+
+        // Render Guest's own predicted robot directly at 60fps (0ms input latency!)
+        builtPlayer.chassisGroup.position.set(
+          arena.enemyChassis.position.x,
+          arena.enemyChassis.position.y,
+          arena.enemyChassis.position.z
+        );
+        builtPlayer.chassisGroup.quaternion.set(
+          arena.enemyChassis.orientation.x,
+          arena.enemyChassis.orientation.y,
+          arena.enemyChassis.orientation.z,
+          arena.enemyChassis.orientation.w
+        );
+        builtPlayer.weaponGroup.position.set(
+          arena.enemyWeaponBody.position.x,
+          arena.enemyWeaponBody.position.y,
+          arena.enemyWeaponBody.position.z
+        );
+        builtPlayer.weaponGroup.quaternion.set(
+          arena.enemyWeaponBody.orientation.x,
+          arena.enemyWeaponBody.orientation.y,
+          arena.enemyWeaponBody.orientation.z,
+          arena.enemyWeaponBody.orientation.w
+        );
+        builtPlayer.setWheelAngles(enemyWheelL, enemyWheelR);
+        if (blueprint.weaponType === 'pneumatic-flipper') {
+          const visualFlipAngle =
+            now < guestLocalActuatorActiveUntil || !latestPose
+              ? Math.max(0, arena.enemyWeaponJoint.currentAngle)
+              : Math.max(0, arena.enemyWeaponJoint.currentAngle, latestPose.g[22] * 0.85);
+          builtPlayer.updateFlipperPistons(visualFlipAngle);
+        }
+        if (builtPlayer.weaponTipRotor && !guestLocalWeaponDisabled) {
+          builtPlayer.weaponTipRotor.rotation.x += 0.58;
+        }
+        builtPlayer.updateFreeformJoints(rawDt, !guestLocalWeaponDisabled, true);
+
+        // Legacy fallback if connected to an older server/host sending full arena_snapshot
+        if (!latestPose && latestSnapshot) {
+          const snap = latestSnapshot;
+          const mySnap = snap.guest;
+          const oppSnap = snap.host;
+          const lerpAlpha = 1 - Math.exp(-26 * rawDt);
+          tmpTargetPos.set(mySnap.pos[0], mySnap.pos[1], mySnap.pos[2]);
+          tmpTargetQuat.set(mySnap.quat[0], mySnap.quat[1], mySnap.quat[2], mySnap.quat[3]);
+          builtPlayer.chassisGroup.position.lerp(tmpTargetPos, lerpAlpha);
+          builtPlayer.chassisGroup.quaternion.slerp(tmpTargetQuat, lerpAlpha);
+          tmpTargetPos.set(oppSnap.pos[0], oppSnap.pos[1], oppSnap.pos[2]);
+          tmpTargetQuat.set(oppSnap.quat[0], oppSnap.quat[1], oppSnap.quat[2], oppSnap.quat[3]);
+          builtEnemy.chassisGroup.position.lerp(tmpTargetPos, lerpAlpha);
+          builtEnemy.chassisGroup.quaternion.slerp(tmpTargetQuat, lerpAlpha);
         }
       } else if (multiplayerMode === 'offline') {
         // === OFFLINE MODE: Standard requestAnimationFrame accumulator ===
@@ -1159,31 +1505,31 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           ? `${remotePlayerName} · ${activeEnemyBp.name}`
           : activeEnemyBp.name;
 
-        if (multiplayerMode === 'guest' && latestSnapshot) {
-          const snap = latestSnapshot;
-          const flippedLogs: DetachedLogEntry[] = snap.detachedLogs.map((l) => ({
+        if (multiplayerMode === 'guest' && (latestHud || latestSnapshot)) {
+          const hudSrc = latestHud ?? latestSnapshot!;
+          const flippedLogs: DetachedLogEntry[] = hudSrc.detachedLogs.map((l) => ({
             ...l,
             side: l.side === 'player' ? 'enemy' : 'player',
           }));
           onTelemetryRef.current({
             stats: world.stats,
-            playerHp: snap.guest.hp,
-            playerMaxHp: snap.guest.maxHp,
-            enemyHp: snap.host.hp,
-            enemyMaxHp: snap.host.maxHp,
+            playerHp: hudSrc.guest.hp,
+            playerMaxHp: hudSrc.guest.maxHp,
+            enemyHp: hudSrc.host.hp,
+            enemyMaxHp: hudSrc.host.maxHp,
             enemyName: oppDisplayName,
-            playerDamage: snap.guest.damage,
-            enemyDamage: snap.host.damage,
-            playerImmob: snap.guest.immob,
-            enemyImmob: snap.host.immob,
-            koReason: snap.koReason,
+            playerDamage: hudSrc.guest.damage,
+            enemyDamage: hudSrc.host.damage,
+            playerImmob: hudSrc.guest.immob,
+            enemyImmob: hudSrc.host.immob,
+            koReason: hudSrc.koReason,
             detachedLogs: flippedLogs,
-            weaponRpm: snap.guest.weaponRpm,
-            weaponEnergyJ: snap.guest.weaponEnergyJ,
-            playerSpeed: snap.guest.speed,
+            weaponRpm: Math.max(hudSrc.guest.weaponRpm, arena.getEnemyWeaponActiveRpm()),
+            weaponEnergyJ: hudSrc.guest.weaponEnergyJ,
+            playerSpeed: arena.enemyChassis.linearVelocity.length(),
             activeKeys: mergedKeys,
             winner: matchWinner,
-            recentImpacts: snap.recentImpacts,
+            recentImpacts: hudSrc.recentImpacts,
           });
         } else {
           const pDmg = builtPlayer.getDamageSummary();
