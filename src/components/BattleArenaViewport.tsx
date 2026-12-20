@@ -230,6 +230,11 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.enablePan = false;
+    controls.minDistance = 4.0;
+    controls.maxDistance = 28.0;
+    controls.maxPolarAngle = Math.PI * 0.48;
     controls.target.set(0, 0.5, 0);
 
     scene.add(new THREE.AmbientLight('#ffffff', 0.7));
@@ -346,6 +351,22 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         body.orientation.w
       );
     }
+
+    // Center initial camera target directly on the local player's robot (free 360° orbit around robot!)
+    const initRobotPos = builtPlayer.chassisGroup.position;
+    controls.target.set(
+      initRobotPos.x,
+      Math.max(0.35, initRobotPos.y + 0.15),
+      initRobotPos.z
+    );
+    camera.position.set(
+      controls.target.x,
+      controls.target.y + 7.4,
+      controls.target.z + (multiplayerMode === 'guest' ? -10.8 : 10.8)
+    );
+    controls.update();
+    const desiredCamTarget = new THREE.Vector3();
+    const camTargetDelta = new THREE.Vector3();
 
     // 3. Flying Detached 3D Debris System + Physical Sparks + Contact Debug Layer
     const debrisGroup = new THREE.Group();
@@ -1112,6 +1133,19 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           }
         }
       }
+
+      // Keep screen center smoothly locked onto the local player's robot
+      // (translation-only follow: never forces heading/direction — user can freely orbit 360°!)
+      const robotPos = builtPlayer.chassisGroup.position;
+      desiredCamTarget.set(
+        robotPos.x,
+        Math.max(0.3, Math.min(2.8, robotPos.y + 0.15)),
+        robotPos.z
+      );
+      const camFollowAlpha = 1 - Math.exp(-12 * rawDt);
+      camTargetDelta.copy(desiredCamTarget).sub(controls.target).multiplyScalar(camFollowAlpha);
+      controls.target.add(camTargetDelta);
+      camera.position.add(camTargetDelta);
 
       controls.update();
       renderer.render(scene, camera);
