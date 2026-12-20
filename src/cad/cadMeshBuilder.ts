@@ -2195,22 +2195,24 @@ export function buildCADRobotMeshes(
       nTail.position.set(side * (w * 0.3), h * 0.47, l * 0.48);
       addPart(chassisGroup, nTail, new THREE.Vector3(side * 0.4, 0.85, 0.8));
 
-      // Ground Forks + Mounts + Hex Pins + Helical Return Coils
+      // Twin Ground Forks per Pod (4 total forks matching VIPER SAW photo!) + Mounts + Hex Pins + Helical Return Coils
       if (bp.hasGroundForks) {
-        const fork = new THREE.Mesh(createWedgeGeometry(0.18, 0.13, 0.84), M('steel-machined'));
-        fork.position.set(side * podX, -wr + 0.07, -(l * 0.5 + 0.4));
-        fork.castShadow = true;
-        addPart(chassisGroup, fork, new THREE.Vector3(side * 0.4, -0.1, -0.95));
+        for (const forkOff of [-podW * 0.24, podW * 0.24]) {
+          const fork = new THREE.Mesh(createWedgeGeometry(0.11, 0.12, 0.84), M('steel-machined'));
+          fork.position.set(side * podX + forkOff, -wr + 0.065, -(l * 0.5 + 0.4));
+          fork.castShadow = true;
+          addPart(chassisGroup, fork, new THREE.Vector3(side * 0.4, -0.1, -0.95));
+        }
 
         const fMount = new THREE.Mesh(
-          createChamferedOctaGeometry(0.24, 0.18, 0.18, 0.22),
+          createChamferedOctaGeometry(0.32, 0.18, 0.18, 0.22),
           M('armor-secondary')
         );
         fMount.position.set(side * podX, -wr + 0.18, -l * 0.52);
         addPart(chassisGroup, fMount, new THREE.Vector3(side * 0.4, 0, -0.7));
 
         const fPin = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.032, 0.032, 0.26, 6),
+          new THREE.CylinderGeometry(0.032, 0.032, 0.34, 6),
           M('chrome-piston')
         );
         fPin.rotation.z = Math.PI / 2;
@@ -2225,6 +2227,15 @@ export function buildCADRobotMeshes(
         addPart(chassisGroup, fCoil, new THREE.Vector3(side * 0.45, 0.18, -0.68));
       }
     }
+    // Central Arched Saw-Axle Truss Bridge (matching VIPER SAW photo!)
+    const sawBridge = new THREE.Mesh(
+      createTrussPlateGeometry(0.14, 0.16, l * 0.48, 3),
+      M('armor-secondary')
+    );
+    sawBridge.position.set(0, h * 0.46, -(l * 0.24));
+    sawBridge.rotation.x = 0.24;
+    sawBridge.castShadow = true;
+    addPart(chassisGroup, sawBridge, new THREE.Vector3(0, 0.75, -0.45));
   } else {
     // --- VORTEX RING (hex-shredder): 58 Multi-Shape 360° Ring-Spinner Core ---
     const vCore = new THREE.Mesh(
@@ -2250,37 +2261,37 @@ export function buildCADRobotMeshes(
     vTruss.position.set(0, h * 0.34, 0);
     addPart(chassisGroup, vTruss, new THREE.Vector3(0, 0.65, 0));
 
-    // Top Hexagonal Gyro Dome + Tapered Center Cap + Dual Glowing Magenta Torus Energy Rings
+    // Low Flat Machined Aluminum Gyro Center Plate + Dual Glowing Magenta Torus Energy Rings (matching VORTEX RING photo!)
     const vDome = new THREE.Mesh(
-      new THREE.CylinderGeometry(w * 0.24, w * 0.34, 0.24, 6),
+      new THREE.CylinderGeometry(w * 0.34, w * 0.38, 0.08, 8),
       M('armor-secondary')
     );
-    vDome.position.set(0, h * 0.46, 0);
+    vDome.position.set(0, h * 0.42, 0);
     vDome.castShadow = true;
-    addPart(chassisGroup, vDome, new THREE.Vector3(0, 0.9, 0));
+    addPart(chassisGroup, vDome, new THREE.Vector3(0, 0.72, 0));
 
     const vCap = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.11, 0.19, 0.14, 6),
+      new THREE.CylinderGeometry(0.16, 0.18, 0.05, 16),
       M('steel-machined')
     );
-    vCap.position.set(0, h * 0.64, 0);
-    addPart(chassisGroup, vCap, new THREE.Vector3(0, 1.15, 0));
+    vCap.position.set(0, h * 0.48, 0);
+    addPart(chassisGroup, vCap, new THREE.Vector3(0, 0.88, 0));
 
     const eRing1 = new THREE.Mesh(
-      new THREE.TorusGeometry(w * 0.34, 0.028, 10, 28),
+      new THREE.TorusGeometry(w * 0.38, 0.022, 10, 28),
       M('accent-neon')
     );
     eRing1.rotation.x = Math.PI / 2;
-    eRing1.position.set(0, h * 0.42, 0);
-    addPart(chassisGroup, eRing1, new THREE.Vector3(0, 0.82, 0));
+    eRing1.position.set(0, h * 0.41, 0);
+    addPart(chassisGroup, eRing1, new THREE.Vector3(0, 0.72, 0));
 
     const eRing2 = new THREE.Mesh(
-      new THREE.TorusGeometry(w * 0.21, 0.024, 10, 24),
+      new THREE.TorusGeometry(w * 0.22, 0.018, 10, 24),
       M('accent-neon')
     );
     eRing2.rotation.x = Math.PI / 2;
-    eRing2.position.set(0, h * 0.59, 0);
-    addPart(chassisGroup, eRing2, new THREE.Vector3(0, 1.05, 0));
+    eRing2.position.set(0, h * 0.47, 0);
+    addPart(chassisGroup, eRing2, new THREE.Vector3(0, 0.84, 0));
 
     const raceRing = new THREE.Mesh(
       new THREE.TorusGeometry(w * 0.44, 0.04, 10, 28),
@@ -2725,12 +2736,19 @@ export function buildCADRobotMeshes(
     weaponAnchorLocal.set(0, 0.02, -(l * 0.5 + 0.92 * ws));
     const barLen = 1.72 * ws;
 
-    // Hexagonal Spinner Center Bearing Hub + Torus Thrust Collar
+    // Hexagonal Spinner Center Bearing Hub + Vertical Boom Spindle Shaft + Torus Thrust Collar
     const hub = new THREE.Mesh(
       new THREE.CylinderGeometry(0.24, 0.26, 0.28, 6),
       M('frame-dark', true)
     );
     weaponGroup.add(hub);
+
+    const spindle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.13, 0.42, 16),
+      M('chrome-piston', true)
+    );
+    spindle.position.y = 0.22;
+    weaponGroup.add(spindle);
 
     const collar = new THREE.Mesh(
       new THREE.TorusGeometry(0.3, 0.04, 10, 24),
@@ -2740,11 +2758,34 @@ export function buildCADRobotMeshes(
     collar.position.y = -0.1;
     weaponGroup.add(collar);
 
-    // Diamond-Chamfered Weight-Relieved S7 Steel Blade
-    const blade = new THREE.Mesh(
-      createChamferedBladeGeometry(barLen, 0.12, 0.36 * ws),
-      M('steel-machined', true)
-    );
+    // Weight-Relieved S7 Steel Horizontal Bar Blade with 4 Circular Cutouts (matching OBSIDIAN REAPER photo!)
+    const barShape = new THREE.Shape();
+    const hb = barLen * 0.5;
+    const hc = 0.17 * ws;
+    barShape.moveTo(-hb, -hc * 0.85);
+    barShape.lineTo(-hb * 0.72, -hc);
+    barShape.lineTo(hb * 0.72, -hc);
+    barShape.lineTo(hb, -hc * 0.85);
+    barShape.lineTo(hb, hc * 0.85);
+    barShape.lineTo(hb * 0.72, hc);
+    barShape.lineTo(-hb * 0.72, hc);
+    barShape.lineTo(-hb, hc * 0.85);
+    barShape.closePath();
+    for (const hx of [-hb * 0.62, -hb * 0.34, hb * 0.34, hb * 0.62]) {
+      const hole = new THREE.Path();
+      hole.absarc(hx, 0, Math.min(0.068 * ws, hc * 0.46), 0, Math.PI * 2, true);
+      barShape.holes.push(hole);
+    }
+    const barGeo = new THREE.ExtrudeGeometry(barShape, {
+      depth: 0.085,
+      bevelEnabled: true,
+      bevelThickness: 0.018,
+      bevelSize: 0.018,
+      bevelSegments: 2,
+    });
+    barGeo.translate(0, 0, -0.0425);
+    barGeo.rotateX(Math.PI / 2);
+    const blade = new THREE.Mesh(barGeo, M('steel-machined', true));
     blade.castShadow = true;
     weaponGroup.add(blade);
 
@@ -2881,21 +2922,31 @@ export function buildCADRobotMeshes(
     weaponAnchorLocal.set(0, -0.02, 0);
     const ringR = (Math.max(w, l) * 0.56 + 0.38) * ws;
 
-    const outerRing = new THREE.Mesh(
-      new THREE.TorusGeometry(ringR, 0.105, 10, 32),
-      M('steel-machined', true)
-    );
-    outerRing.rotation.x = Math.PI / 2;
-    outerRing.scale.set(1, 1, 1.15);
+    // Flat Wide Machined Steel 360° Gear-Ring (matching VORTEX RING photo!)
+    const ringShape = new THREE.Shape();
+    ringShape.absarc(0, 0, ringR + 0.08, 0, Math.PI * 2, false);
+    const ringHole = new THREE.Path();
+    ringHole.absarc(0, 0, Math.max(0.4, ringR - 0.14), 0, Math.PI * 2, true);
+    ringShape.holes.push(ringHole);
+    const flatRingGeo = new THREE.ExtrudeGeometry(ringShape, {
+      depth: 0.11,
+      bevelEnabled: true,
+      bevelThickness: 0.018,
+      bevelSize: 0.018,
+      bevelSegments: 2,
+    });
+    flatRingGeo.translate(0, 0, -0.055);
+    flatRingGeo.rotateX(Math.PI / 2);
+    const outerRing = new THREE.Mesh(flatRingGeo, M('steel-machined', true));
     outerRing.castShadow = true;
     weaponGroup.add(outerRing);
 
     const neonRim = new THREE.Mesh(
-      new THREE.TorusGeometry(ringR * 0.96, 0.026, 8, 32),
+      new THREE.TorusGeometry(ringR - 0.06, 0.024, 8, 36),
       M('accent-neon', true)
     );
     neonRim.rotation.x = Math.PI / 2;
-    neonRim.position.y = 0.11;
+    neonRim.position.y = 0.068;
     weaponGroup.add(neonRim);
 
     // 4 Radial Truss Spokes connecting ring to central drive hub
