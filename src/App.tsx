@@ -3275,7 +3275,7 @@ export function App() {
                       <div className="font-bold text-slate-200">온라인 대전 조작 안내</div>
                       <div>• <strong className="text-slate-200">W / A / S / D</strong> 또는 방향키: 전진 · 후진 · 회전</div>
                       <div>• <strong className="text-slate-200">Space</strong>: 무기 작동 (플리퍼, 해머, 해머쏘, 회전 토글 등)</div>
-                      <div>• <strong className="text-slate-200">승리 / 무승부 규칙</strong>: 상대를 5초 이동 불가(K.O.)시키거나 경기장 밖으로 밀어내면 승리 · 경기장 밖 이탈 시 패배 · 양측 무기가 모두 파괴되면 무승부</div>
+                      <div>• <strong className="text-slate-200">승리 / 판정 규칙</strong>: 상대를 5초 이동 불가(K.O.)시키거나 경기장 밖으로 밀어내면 승리 · 경기장 밖 이탈 시 패배 · 양측 무기가 모두 파괴되면 체력이 더 높은 쪽이 승리</div>
                     </div>
                   </div>
                 </div>

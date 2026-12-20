@@ -1870,17 +1870,55 @@ console.log('=== BattleBot 3D Physics Engine Automated Verification ===\n');
     `Only one robot weapon destroyed keeps match live (winner=${oneWeaponBroken.winner})`
   );
 
-  const bothWeaponsBroken = evaluateMatchOutcome({
+  const bothWeaponsPlayerLeads = evaluateMatchOutcome({
     playerPos: { x: 0, y: 0.4, z: 3 },
     enemyPos: { x: 0, y: 0.4, z: -3 },
     playerWeaponDestroyed: true,
     enemyWeaponDestroyed: true,
+    playerHpPct: 72,
+    enemyHpPct: 54,
+    playerHp: 900,
+    enemyHp: 680,
     playerImmob: okImmob,
     enemyImmob: okImmob,
   });
   assert(
-    bothWeaponsBroken.winner === 'draw',
-    `Both weapons destroyed triggers immediate DRAW (${bothWeaponsBroken.koReason})`
+    bothWeaponsPlayerLeads.winner === 'player',
+    `Both weapons destroyed with higher player HP awards PLAYER win (${bothWeaponsPlayerLeads.koReason})`
+  );
+
+  const bothWeaponsEnemyLeads = evaluateMatchOutcome({
+    playerPos: { x: 0, y: 0.4, z: 3 },
+    enemyPos: { x: 0, y: 0.4, z: -3 },
+    playerWeaponDestroyed: true,
+    enemyWeaponDestroyed: true,
+    playerHpPct: 45,
+    enemyHpPct: 68,
+    playerHp: 560,
+    enemyHp: 850,
+    playerImmob: okImmob,
+    enemyImmob: okImmob,
+  });
+  assert(
+    bothWeaponsEnemyLeads.winner === 'enemy',
+    `Both weapons destroyed with higher enemy HP awards ENEMY win (${bothWeaponsEnemyLeads.koReason})`
+  );
+
+  const bothWeaponsExactTie = evaluateMatchOutcome({
+    playerPos: { x: 0, y: 0.4, z: 3 },
+    enemyPos: { x: 0, y: 0.4, z: -3 },
+    playerWeaponDestroyed: true,
+    enemyWeaponDestroyed: true,
+    playerHpPct: 60,
+    enemyHpPct: 60,
+    playerHp: 750,
+    enemyHp: 750,
+    playerImmob: okImmob,
+    enemyImmob: okImmob,
+  });
+  assert(
+    bothWeaponsExactTie.winner === 'draw',
+    `Both weapons destroyed with exact HP tie triggers DRAW (${bothWeaponsExactTie.koReason})`
   );
 
   const playerRingOut = evaluateMatchOutcome({

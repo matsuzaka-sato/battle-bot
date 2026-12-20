@@ -866,6 +866,10 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           enemyPos: arena.enemyChassis.position,
           playerWeaponDestroyed: playerWeaponDisabled || pSumLive.weaponDestroyed,
           enemyWeaponDestroyed: enemyWeaponDisabled || eSumLive.weaponDestroyed,
+          playerHpPct: Math.max(0, 100 - pSumLive.destructionPct),
+          enemyHpPct: Math.max(0, 100 - eSumLive.destructionPct),
+          playerHp: pSumLive.hpRemaining,
+          enemyHp: eSumLive.hpRemaining,
           playerImmob,
           enemyImmob,
         });

@@ -178,7 +178,7 @@ export const RobotStatusHud: React.FC<RobotStatusHudProps> = ({
               ? '코어 위험! 몸체 보호 필요'
               : intactWheelCount <= 1
               ? '바퀴 상실! 이동 불가 K.O. 임박'
-              : '무기 파괴됨! 상대 무기도 파괴 시 무승부'}
+              : '무기 파괴됨! 양측 파괴 시 체력 판정'}
           </span>
         </div>
       )}

@@ -338,6 +338,12 @@ export interface MatchOutcomeInput {
   enemyPos: { x: number; y: number; z: number };
   playerWeaponDestroyed: boolean;
   enemyWeaponDestroyed: boolean;
+  /** Remaining integrity/HP percentage (0..100) for tie-break decision when both weapons break */
+  playerHpPct?: number;
+  enemyHpPct?: number;
+  /** Remaining raw HP for secondary tie-break when percentages are identical */
+  playerHp?: number;
+  enemyHp?: number;
   playerImmob: ImmobilizationState;
   enemyImmob: ImmobilizationState;
 }
@@ -350,7 +356,7 @@ export interface MatchOutcomeResult {
 /**
  * Unified BattleBots Match Outcome Evaluator:
  * 1. Ring-Out (Out of Arena Bounds): leaving the arena loses immediately (both out => draw).
- * 2. Mutual Weapon Destruction: if BOTH robots lose their weapons => immediate Draw!
+ * 2. Mutual Weapon Destruction: if BOTH robots lose their weapons => higher remaining HP wins (exact tie => draw)!
  * 3. Immobilization Count-Out K.O.: unable to move for 5.0 seconds => K.O. (both at once => draw).
  */
 export function evaluateMatchOutcome(input: MatchOutcomeInput): MatchOutcomeResult {
@@ -368,7 +374,22 @@ export function evaluateMatchOutcome(input: MatchOutcomeInput): MatchOutcomeResu
   }
 
   if (input.playerWeaponDestroyed && input.enemyWeaponDestroyed) {
-    return { winner: 'draw', koReason: '양측 무기 모두 파괴 (무승부)' };
+    const pHp = input.playerHp ?? 0;
+    const eHp = input.enemyHp ?? 0;
+    const pPct = input.playerHpPct ?? pHp;
+    const ePct = input.enemyHpPct ?? eHp;
+
+    if (Math.abs(pPct - ePct) > 0.05) {
+      return pPct > ePct
+        ? { winner: 'player', koReason: '양측 무기 파괴 · 체력 판정승' }
+        : { winner: 'enemy', koReason: '양측 무기 파괴 · 체력 판정승' };
+    }
+    if (Math.abs(pHp - eHp) > 0.5) {
+      return pHp > eHp
+        ? { winner: 'player', koReason: '양측 무기 파괴 · 체력 판정승' }
+        : { winner: 'enemy', koReason: '양측 무기 파괴 · 체력 판정승' };
+    }
+    return { winner: 'draw', koReason: '양측 무기 파괴 · 체력 동률 무승부' };
   }
 
   if (input.playerImmob.isKO && input.enemyImmob.isKO) {
