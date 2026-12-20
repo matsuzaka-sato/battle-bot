@@ -191,8 +191,8 @@ export function evaluateCombatImpactDamage(input: CombatDamageInput): CombatDama
         reason = 'weapon';
       }
     } else if (impactSpeed >= 1.4 || normalImpulse >= 16) {
-      // Heavy overhead hammer impact (dramatically boosted armor-crushing blow!)
-      enemyDamageImpulse = Math.max(enemyDamageImpulse, Math.max(85, normalImpulse * 2.55));
+      // Heavy overhead hammer impact (2x damage boost!)
+      enemyDamageImpulse = Math.max(enemyDamageImpulse, Math.max(170, normalImpulse * 5.1));
       reason = 'weapon';
     }
   }
@@ -224,7 +224,7 @@ export function evaluateCombatImpactDamage(input: CombatDamageInput): CombatDama
         reason = 'weapon';
       }
     } else if (impactSpeed >= 1.4 || normalImpulse >= 16) {
-      playerDamageImpulse = Math.max(playerDamageImpulse, Math.max(70, normalImpulse * 2.15));
+      playerDamageImpulse = Math.max(playerDamageImpulse, Math.max(140, normalImpulse * 4.3));
       reason = 'weapon';
     }
   }

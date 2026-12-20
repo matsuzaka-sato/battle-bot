@@ -89,11 +89,15 @@ export function computeBlockDurabilityHp(
   partGroup?: BlueprintShapeSpec['partGroup']
 ): number {
   const spec = MATERIAL_CATEGORY_SPECS[category];
+  // Weapon durability is decoupled from weapon size (bigger weapons do NOT get extra HP!)
   const vol = Math.max(0.002, size[0] * size[1] * size[2]);
-  const sizeFactor = Math.max(0.75, Math.min(1.4, 0.8 + Math.cbrt(vol) * 0.65));
-  // Balanced 10x weapon durability + reinforced combat wheels so ramming/wall grazing never snaps wheels!
+  const sizeFactor =
+    partGroup === 'weapon'
+      ? 1.0
+      : Math.max(0.75, Math.min(1.4, 0.8 + Math.cbrt(vol) * 0.65));
+  // Weapon durability boosted 1.5x (2.0 -> 3.0) + reinforced combat wheels
   const groupMultiplier =
-    partGroup === 'weapon' ? 2.0 : partGroup === 'wheel' ? 1.45 : 1.0;
+    partGroup === 'weapon' ? 3.0 : partGroup === 'wheel' ? 1.45 : 1.0;
   return Math.round(spec.baseHp * sizeFactor * groupMultiplier);
 }
 
