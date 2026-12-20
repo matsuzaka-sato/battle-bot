@@ -374,7 +374,7 @@ export const PHOTO_PRESETS: PhotoPreset[] = [
     id: 'apex-flipper',
     name: 'APEX FLIPPER',
     badge: '66파츠 · 12종 도형 · 플리퍼',
-    imageUrl: '/ai-robots/apex-flipper.jpg',
+    imageUrl: '/ai-robots/apex-flipper.jpg?v=3',
     description:
       '다각형 폰툰 + 삼각 타공 트러스 플리퍼 + 2단 크롬 유압 실린더 + 반구 캡슐 질소탱크 + 곡관 롤케이지·호스 + 8각 챔퍼 장갑',
     defaultStyle: 'wedge-angular',
@@ -389,7 +389,7 @@ export const PHOTO_PRESETS: PhotoPreset[] = [
     id: 'obsidian-reaper',
     name: 'OBSIDIAN REAPER',
     badge: '60파츠 · 12종 도형 · 블레이드',
-    imageUrl: '/ai-robots/obsidian-reaper.jpg',
+    imageUrl: '/ai-robots/obsidian-reaper.jpg?v=3',
     description:
       '8각 스텔스 코어 + 사다리꼴 다면 장갑 + V형 삼각 위시본·나선형 코일 스프링 + 곡관 붐 아치 + 다이아몬드 챔퍼 블레이드',
     defaultStyle: 'low-stealth',
@@ -404,7 +404,7 @@ export const PHOTO_PRESETS: PhotoPreset[] = [
     id: 'solar-minotaur',
     name: 'SOLAR MINOTAUR',
     badge: '58파츠 · 13종 도형 · 수직 드럼',
-    imageUrl: '/ai-robots/solar-minotaur.jpg',
+    imageUrl: '/ai-robots/solar-minotaur.jpg?v=3',
     description:
       '8각 볼트 차체 + 사다리꼴 옐로우 장갑판 + 후크형 12이빨 수직 드럼 + 테이퍼 강철 포크 + 6각 비드락 토러스 휠',
     defaultStyle: 'compact-brawler',
@@ -419,7 +419,7 @@ export const PHOTO_PRESETS: PhotoPreset[] = [
     id: 'titan-hammer',
     name: 'TITAN HAMMER',
     badge: '57파츠 · 13종 도형 · 오버헤드 해머',
-    imageUrl: '/ai-robots/titan-hammer.jpg?v=2',
+    imageUrl: '/ai-robots/titan-hammer.jpg?v=3',
     description:
       '중장갑 8각 요새 차체 + 대형 트러스 휠펜더 + 전면 3분할 램 웨지 + 상부 회전 포탑 곡관 배틀 해머 & 텅스텐 스파이크',
     defaultStyle: 'heavy-fortress',
@@ -434,7 +434,7 @@ export const PHOTO_PRESETS: PhotoPreset[] = [
     id: 'viper-saw',
     name: 'VIPER SAW',
     badge: '59파츠 · 15종 도형 · 수직 원형톱',
-    imageUrl: '/ai-robots/viper-saw.jpg?v=2',
+    imageUrl: '/ai-robots/viper-saw.jpg?v=3',
     description:
       '저중심 브러시드 건메탈 트윈포드 + 에메랄드 네온 라인 + 전면 저상 스틸 포크 + 16이빨 경량 타공 수직 원형 톱날 디스크',
     defaultStyle: 'twin-crusher',
@@ -449,7 +449,7 @@ export const PHOTO_PRESETS: PhotoPreset[] = [
     id: 'vortex-ring',
     name: 'VORTEX RING',
     badge: '58파츠 · 13종 도형 · 360° 링 스피너',
-    imageUrl: '/ai-robots/vortex-ring.jpg?v=2',
+    imageUrl: '/ai-robots/vortex-ring.jpg?v=3',
     description:
       '매트 티타늄·퍼플 8각 자이로 코어 + 마젠타 에너지 링 + 차체 전방위 360° 회전 강철 링 아머 & 8개 챔퍼 타격 이빨',
     defaultStyle: 'hex-shredder',
