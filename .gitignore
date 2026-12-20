@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.venv-3d/
+.env
+*.pyc
+__pycache__/
+server/TripoSR/
+public/generated-models/

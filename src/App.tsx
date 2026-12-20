@@ -1,0 +1,2647 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  Box,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Cpu,
+  Flame,
+  Globe,
+  ImagePlus,
+  Layers,
+  LogOut,
+  Palette,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  SkipForward,
+  Sliders,
+  Sparkles,
+  Swords,
+  Trophy,
+  Users,
+  Wifi,
+  Wrench,
+  Zap,
+} from 'lucide-react';
+import {
+  CADChassisStyle,
+  CADWeaponType,
+  CADWheelStyle,
+  GroundAlignmentReport,
+  MATERIAL_CATEGORY_SPECS,
+  PHOTO_PRESETS,
+  RobotCADBlueprint,
+  SecondaryAttachmentType,
+  StructuralCategory,
+  SurfaceFinish,
+} from './cad/types';
+import {
+  analyzePhotoToCADBlueprint,
+  buildDetailedPartsList,
+  finishLabelOf,
+  getChassisProportions,
+  PRIMITIVE_LABELS,
+} from './cad/photoToBlueprint';
+import {
+  checkLocalVisionServerHealth,
+  LocalVisionHealth,
+} from './cad/localVisionClient';
+import {
+  createBattleRoom,
+  listBattleRooms,
+  MultiplayerRoomClient,
+  OpenRoomSummary,
+  RoomRole,
+  RoomStatePayload,
+} from './multiplayer/roomClient';
+import { BlueprintDiagram2D } from './components/BlueprintDiagram2D';
+import { CADForgePreview3D, ForgeStep } from './components/CADForgePreview3D';
+import {
+  ArenaBattleTelemetry,
+  BattleArenaViewport,
+} from './components/BattleArenaViewport';
+import { SCENARIOS, ScenarioId } from './physics/scenarios';
+import {
+  DebugViewSettings,
+  EngineTelemetry,
+  PhysicsViewport,
+} from './components/PhysicsViewport';
+
+type MainTab = 'forge' | 'arena' | 'pvp' | 'testbed';
+
+const WEAPON_LABELS: Record<CADWeaponType, string> = {
+  hammersaw: '해머쏘: 2축 오버헤드 암 + 선단 고속 원형톱 (Space 내려찍기)',
+  'articulated-spinner': '관절형 리프팅 스피너: 2축 리프터 + 회전 디스크 (Space)',
+  'pneumatic-flipper': '공압 플리퍼 + 연동 피스톤 (Space)',
+  'horizontal-spinner': '수평 브러시드 스틸 블레이드 (고속 회전)',
+  'vertical-drum': '12이빨 수직 어퍼컷 드럼 롤러 (자이로)',
+  'overhead-hammer': '오버헤드 배틀 해머 포탑 (Space 내려찍기)',
+  'vertical-saw': '16이빨 수직 원형 톱날 디스크 (고속 절단)',
+  'fullbody-spinner': '360° 전방위 풀바디 링 스피너 (올라운드)',
+  'hydraulic-crusher': '20톤 유압 크러셔 집게발 (Space 압착 관통)',
+  'lifter-arm': '4절 리프터 포크 암 (Space 들어올리기)',
+  'flamethrower-wedge': '트윈 화염방사기 + 내화 웨지 (Space 화염 방사)',
+  'twin-vertical-disc': '트윈 수직 더블 플라이휠 디스크 (고속 회전)',
+  'ramming-spike': '공압 돌격 스파이크 램 (Space 전방 관통 돌진)',
+  'photo-custom-weapon': '사진 윤곽 직접 추출 커스텀 무기 (2축 복합)',
+};
+
+const WHEEL_STYLE_LABELS: Record<CADWheelStyle, string> = {
+  'standard-4wd': '4륜 표준 전투 휠 (4WD)',
+  'oversized-2wd': '대형 2륜 빅휠 + 전면 스키드 (HUGE/SawBlaze형)',
+  'heavy-6wd': '6륜 중장갑 멀티 휠 (6WD)',
+  'armored-tracks': '무한궤도 캐터필러 탱크 트랙',
+  'omni-mecanum': '4륜 옴니·메카넘 롤러 휠',
+};
+
+const ATTACHMENT_LABELS: Record<SecondaryAttachmentType, string> = {
+  none: '보조 부착물 없음',
+  'dustpan-forks': '전면 3가닥 티타늄 더스트팬 포크 (해머쏘용)',
+  'plow-wedge': '전면 AR500 중장갑 돌격 쟁기 웨지',
+  'side-skirts': '좌우 힌지형 휠 방호 사이드 스커트',
+  'twin-flamers': '전면 보조 트윈 화염방사기 노즐',
+};
+
+const CHASSIS_STYLE_LABELS: Record<CADChassisStyle, string> = {
+  'wedge-angular': 'U자 트윈 폰툰 경사형 (APEX)',
+  'low-stealth': '다면체 스텔스 로우프로파일 (REAPER)',
+  'compact-brawler': '매립 드럼 볼트 장갑형 (MINOTAUR)',
+  'heavy-fortress': '8각 중장갑 요새 포탑형 (TITAN)',
+  'twin-crusher': '저중심 트윈포드 원형톱형 (VIPER)',
+  'hex-shredder': '8각 자이로 360° 링형 (VORTEX)',
+  'photo-scratch': '사진 실루엣 제로 직접 합성 (CUSTOM)',
+};
+
+const FORGE_STEPS: { step: ForgeStep; label: string; desc: string }[] = [
+  { step: 1, label: '1. 설계도 구성', desc: '50+ 도형 분해 및 2D 청사진' },
+  { step: 2, label: '2. 도형 3D 구현', desc: '설계 도형 정밀 3D 조립(클레이)' },
+  { step: 3, label: '3. 접지·각도 검증', desc: '4바퀴 y=0 밀착 & 수평 자동체크' },
+  { step: 4, label: '4. 무기 작동 테스트', desc: '분리 무기 & 피스톤·휠 시운전' },
+  { step: 5, label: '5. 질감·포인트 도장', desc: '사진 분석 PBR 질감·색상 완성' },
+];
+
+const INITIAL_ARENA_TELEMETRY: ArenaBattleTelemetry = {
+  stats: {
+    stepTimeMs: 0,
+    bodyCount: 0,
+    contactManifoldCount: 0,
+    contactPointCount: 0,
+    jointCount: 0,
+    brokenJointCount: 0,
+    totalKineticEnergy: 0,
+    totalRotationalEnergy: 0,
+    maxImpulseThisStep: 0,
+  },
+  playerHp: 520,
+  playerMaxHp: 520,
+  enemyHp: 520,
+  enemyMaxHp: 520,
+  enemyName: 'OBSIDIAN REAPER',
+  playerDamage: null,
+  enemyDamage: null,
+  playerImmob: null,
+  enemyImmob: null,
+  koReason: '',
+  detachedLogs: [],
+  weaponRpm: 0,
+  weaponEnergyJ: 0,
+  playerSpeed: 0,
+  activeKeys: [],
+  winner: 'none',
+  recentImpacts: [],
+};
+
+const INITIAL_TESTBED_TELEMETRY: EngineTelemetry = {
+  stats: INITIAL_ARENA_TELEMETRY.stats,
+  weaponRpm: 0,
+  weaponEnergyJ: 0,
+  enemyHp: 500,
+  enemyMaxHp: 500,
+  playerSpeedMs: 0,
+  playerRollDeg: 0,
+  activeKeys: [],
+  recentImpacts: [],
+};
+
+const WEAPON_PROMPT_EN: Record<CADWeaponType, string> = {
+  hammersaw:
+    'a SawBlaze-style overhead articulated swinging hammersaw arm rising above the chassis with a large toothed spinning circular steel saw blade mounted at the front-left tip, plus front dustpan forks',
+  'articulated-spinner':
+    'a Whiplash-style front articulated hydraulic lifting arm carrying a high-speed vertical spinning toothed flywheel disc at the front-left tip',
+  'pneumatic-flipper':
+    'a sharp front-hinged sloped pneumatic steel flipper wedge ramp on the left nose',
+  'horizontal-spinner':
+    'a wide low-profile horizontal spinning steel blade bar extending clearly out the front-left',
+  'vertical-drum':
+    'a heavy compact front-mounted toothed vertical spinning drum roller on the front-left',
+  'overhead-hammer':
+    'a tall top-mounted articulated overhead battle hammer axe arm rising clearly above the chassis',
+  'vertical-saw':
+    'a prominent front-mounted vertical spinning circular steel saw blade disk protruding forward',
+  'fullbody-spinner':
+    'a low symmetrical circular saucer-shaped 360-degree full-body spinning armored ring shell with outer impact teeth',
+  'hydraulic-crusher':
+    'a massive curved overhead hydraulic crusher beak pincer jaw with a sharp downward piercing fang arching over the front-left',
+  'lifter-arm':
+    'an articulated twin-tine front hydraulic lifting fork arm protruding forward-left with clear gaps between the metal prongs',
+  'flamethrower-wedge':
+    'a heavy armored front ramming wedge equipped with twin steel flamethrower nozzles shooting a bright orange-yellow flame jet to the left',
+  'twin-vertical-disc':
+    'dual parallel high-energy vertical spinning toothed steel flywheel discs mounted side-by-side at the front-left',
+  'ramming-spike':
+    'a heavy front-mounted pneumatic battering ram with a long sharp titanium spear spike protruding horizontally to the left',
+  'photo-custom-weapon':
+    'a bespoke custom articulated overhead mechanical weapon arm with an exotic spinning cutting blade head extending to the front-left',
+};
+
+const WEAPON_PROMPT_KO: Record<CADWeaponType, string> = {
+  hammersaw:
+    '차체 위에서 앞쪽(왼쪽)으로 크게 뻗어 내려찍는 해머쏘(SawBlaze 스타일) 스윙 암과 끝단에 장착된 대형 이빨 달린 회전 원형 톱날 + 전면 포크 웨지',
+  'articulated-spinner':
+    '앞쪽(왼쪽)으로 뻗은 2축 관절 리프터 암 끝단에 고속 회전 수직 플라이휠 디스크가 달린 복합 무기(Whiplash 스타일)',
+  'pneumatic-flipper': '앞쪽(왼쪽 방향)에 날카로운 경사형 공압 스틸 플리퍼 웨지 램프 장착',
+  'horizontal-spinner': '앞쪽(왼쪽 방향)으로 길게 돌출된 저중심 수평 회전 강철 블레이드 바 장착',
+  'vertical-drum': '앞쪽(왼쪽 방향)에 두꺼운 이빨이 달린 컴팩트 수직 회전 드럼 롤러 장착',
+  'overhead-hammer': '차체 위쪽으로 확실히 솟아오른 관절형 오버헤드 배틀 해머 도끼 암 장착',
+  'vertical-saw': '앞쪽(왼쪽 방향)으로 선명하게 돌출된 수직 회전 원형 강철 톱날 디스크 장착',
+  'fullbody-spinner': '외곽에 타격 톱니가 달린 낮고 대칭적인 원반형 360도 풀바디 회전 링 차체',
+  'hydraulic-crusher': '차체 위에서 앞쪽(왼쪽)으로 크게 아치형으로 굽어 내려오는 거대한 유압 크러셔 집게 턱과 송곳니 장착',
+  'lifter-arm': '앞쪽(왼쪽 방향)으로 길게 뻗은 지게차형 2가닥 유압 리프터 포크 암 장착',
+  'flamethrower-wedge': '앞쪽(왼쪽 방향) 강화 웨지와 함께 선명한 주황·노랑 불꽃을 뿜는 트윈 화염방사기 노즐 장착',
+  'twin-vertical-disc': '앞쪽(왼쪽 방향)에 2개의 이빨 달린 수직 회전 강철 플라이휠 디스크가 나란히 장착된 구조',
+  'ramming-spike': '앞쪽(왼쪽 방향)으로 길고 날카로운 티타늄 관통 창 스파이크 램이 수평으로 돌출된 구조',
+  'photo-custom-weapon': '차체 상단/전면에서 뻗어 나온 독창적인 커스텀 관절 무기 암 및 끝단 회전 절단 헤드',
+};
+
+function buildOptimizedRobotPrompt(
+  lang: 'en' | 'ko',
+  weapon: CADWeaponType,
+  concept: string
+): string {
+  const custom = concept.trim();
+  const allowFlame = weapon === 'flamethrower-wedge';
+  if (lang === 'en') {
+    const theme = custom
+      ? custom
+      : 'matte gunmetal dark armor with vivid neon cyan accent stripes and brushed titanium plates';
+    return [
+      `Industrial heavyweight combat BattleBot robot, ${theme}, equipped with ${WEAPON_PROMPT_EN[weapon]}.`,
+      `Clean pure side-profile view (or slight 15-degree front-left side view) facing left, horizontal silhouette, full robot completely visible and centered with 15% empty white margin on all sides.`,
+      `Sharp faceted angular steel armor panels, heavy rugged combat wheels resting flat on the horizontal ground plane, distinct high-contrast 2-tone metallic body with vivid saturated accent color on weapon and trim.`,
+      `Isolated on a pure solid flat #FFFFFF white studio background, soft even studio product lighting, crisp sharp silhouette edges, 3D CAD industrial design render.`,
+      `Strictly NO arena walls, NO floor clutter, NO dark ground shadows, ${allowFlame ? 'clean crisp flame jet only,' : 'NO fire, NO sparks,'} NO smoke, NO motion blur, NO humans, NO text, NO watermark.`,
+    ].join(' ');
+  }
+  const themeKo = custom
+    ? custom
+    : '매트 건메탈 다크 장갑 + 선명한 네온 시안 포인트 라인 + 브러시드 티타늄 패널';
+  return [
+    `헤비급 실전 배틀로봇 3D 산업 디자인 렌더, 컨셉/색상: ${themeKo}, 무기: ${WEAPON_PROMPT_KO[weapon]}.`,
+    `구도: 왼쪽을 바라보는 깔끔한 측면 뷰(또는 살짝 앞쪽이 보이는 15도 측면 3/4 뷰), 로봇 전체가 잘리지 않고 화면 중앙에 사방 15% 여백을 두고 수평으로 완전히 보이게 배치.`,
+    `디테일: 각지고 선명한 금속 장갑 패널, 바닥에 수평으로 정확히 닿아있는 튼튼한 전투용 바퀴, 차체 주색상과 무기에 적용된 채도 높은 포인트 색상이 뚜렷하게 구분되도록 표현.`,
+    `배경 및 조명: 순수한 단색 흰색(#FFFFFF) 스튜디오 배경, 균일하고 선명한 제품 스튜디오 조명, 외곽 실루엣이 칼같이 깔끔하게 떨어지게 렌더링.`,
+    `금지 요소: 아레나 벽면, 바닥 잡동사니, 짙은 검은 그림자, ${allowFlame ? '노즐 화염 외 불필요한' : '불꽃, 스파크,'} 연기, 모션 블러, 사람, 텍스트, 워터마크 절대 넣지 말 것.`,
+  ].join(' ');
+}
+
+export function App() {
+  const [activeTab, setActiveTab] = useState<MainTab>('forge');
+
+  // === 5-Step CAD Blueprint & Procedural PBR Forge State ===
+  const [forgeStep, setForgeStep] = useState<ForgeStep>(5);
+  const [blueprint, setBlueprint] = useState<RobotCADBlueprint | null>(null);
+  const [explodedFactor, setExplodedFactor] = useState(0);
+  const [weaponTestActive, setWeaponTestActive] = useState(true);
+  const [showColliderBox, setShowColliderBox] = useState(false);
+  const [alignmentReport, setAlignmentReport] = useState<GroundAlignmentReport | null>(null);
+  const [uploadHintText, setUploadHintText] = useState('');
+  const [uploadAnalyzing, setUploadAnalyzing] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [isDraggingPhoto, setIsDraggingPhoto] = useState(false);
+  const [showPromptHelper, setShowPromptHelper] = useState(false);
+  const [promptLang, setPromptLang] = useState<'en' | 'ko'>('en');
+  const [promptWeapon, setPromptWeapon] = useState<CADWeaponType>('hammersaw');
+  const [promptConcept, setPromptConcept] = useState('');
+  const [promptCopied, setPromptCopied] = useState(false);
+  const [localVisionHealth, setLocalVisionHealth] = useState<LocalVisionHealth>({
+    reachable: false,
+    configured: false,
+    visionReady: false,
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    let timerId: number | undefined;
+    const poll = async () => {
+      const h = await checkLocalVisionServerHealth();
+      if (cancelled) return;
+      setLocalVisionHealth(h);
+      if (!h.configured) {
+        timerId = window.setTimeout(() => void poll(), 4000);
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+    };
+  }, []);
+  const [swatches, setSwatches] = useState<{
+    armorPrimary: string;
+    steelMachined: string;
+    accent: string;
+  } | null>(null);
+
+  // === Battle Arena State ===
+  const [arenaResetKey, setArenaResetKey] = useState(0);
+  const [arenaShowContacts, setArenaShowContacts] = useState(false);
+  const [weaponTriggerCounter, setWeaponTriggerCounter] = useState(0);
+  const [enemyPresetId, setEnemyPresetId] = useState<string>('obsidian-reaper');
+  const [enemyBlueprint, setEnemyBlueprint] = useState<RobotCADBlueprint | null>(null);
+  const virtualKeysRef = useRef<Set<string>>(new Set());
+  const [arenaTelemetry, setArenaTelemetry] =
+    useState<ArenaBattleTelemetry>(INITIAL_ARENA_TELEMETRY);
+
+  // === Online 1v1 PvP Multiplayer State ===
+  const roomClientRef = useRef<MultiplayerRoomClient | null>(null);
+  const [pvpNickname, setPvpNickname] = useState(
+    () => `PILOT-${Math.floor(100 + Math.random() * 900)}`
+  );
+  const [pvpJoinCode, setPvpJoinCode] = useState('');
+  const [pvpRole, setPvpRole] = useState<RoomRole | null>(null);
+  const [pvpRoomState, setPvpRoomState] = useState<RoomStatePayload | null>(null);
+  const [pvpOpenRooms, setPvpOpenRooms] = useState<OpenRoomSummary[]>([]);
+  const [pvpPingMs, setPvpPingMs] = useState<number | null>(null);
+  const [pvpError, setPvpError] = useState<string | null>(null);
+  const [pvpNotice, setPvpNotice] = useState<string | null>(null);
+  const [pvpMatchKey, setPvpMatchKey] = useState(0);
+  const [pvpCodeCopied, setPvpCodeCopied] = useState(false);
+  const [pvpTelemetry, setPvpTelemetry] =
+    useState<ArenaBattleTelemetry>(INITIAL_ARENA_TELEMETRY);
+
+  // Clean up WebSocket on unmount
+  useEffect(() => {
+    return () => {
+      roomClientRef.current?.disconnect();
+    };
+  }, []);
+
+  // Auto-refresh open lobby rooms while browsing PvP lobby
+  useEffect(() => {
+    if (activeTab !== 'pvp' || pvpRoomState !== null) return;
+    let cancelled = false;
+    const refresh = async () => {
+      const rooms = await listBattleRooms();
+      if (!cancelled) setPvpOpenRooms(rooms);
+    };
+    void refresh();
+    const id = window.setInterval(() => void refresh(), 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [activeTab, pvpRoomState]);
+
+  // If player edits/uploads a new robot while waiting in an online lobby, sync it immediately!
+  useEffect(() => {
+    if (blueprint && pvpRoomState && pvpRoomState.phase === 'lobby' && roomClientRef.current) {
+      roomClientRef.current.updateBlueprint(blueprint);
+    }
+  }, [blueprint, pvpRoomState?.phase, pvpRoomState?.roomCode]);
+
+  const joinOnlineRoom = (code: string) => {
+    if (!blueprint) return;
+    const cleanCode = code.trim().toUpperCase();
+    if (!cleanCode) {
+      setPvpError('입장할 방 코드를 입력해 주세요.');
+      return;
+    }
+    setPvpError(null);
+    setPvpNotice(null);
+    setPvpTelemetry(INITIAL_ARENA_TELEMETRY);
+
+    roomClientRef.current?.disconnect();
+    const client = new MultiplayerRoomClient();
+    roomClientRef.current = client;
+
+    client.setCallbacks({
+      onAssigned: (role, assignedCode, notice) => {
+        setPvpRole(role);
+        setPvpJoinCode(assignedCode);
+        if (notice) setPvpNotice(notice);
+      },
+      onRoomState: (state) => {
+        setPvpRoomState(state);
+      },
+      onMatchStart: () => {
+        setPvpTelemetry(INITIAL_ARENA_TELEMETRY);
+        setPvpMatchKey((k) => k + 1);
+      },
+      onRematch: () => {
+        setPvpTelemetry(INITIAL_ARENA_TELEMETRY);
+        setPvpMatchKey((k) => k + 1);
+      },
+      onOpponentLeft: (msg) => {
+        setPvpNotice(msg);
+      },
+      onError: (msg) => {
+        setPvpError(msg);
+      },
+      onPingMs: (ms) => {
+        setPvpPingMs(ms);
+      },
+      onClose: () => {
+        setPvpRoomState(null);
+        setPvpRole(null);
+        setPvpPingMs(null);
+      },
+    });
+
+    client.connect(cleanCode, pvpNickname, blueprint);
+  };
+
+  const handleCreateOnlineRoom = async () => {
+    if (!blueprint) return;
+    setPvpError(null);
+    try {
+      const code = await createBattleRoom();
+      joinOnlineRoom(code);
+    } catch (err) {
+      setPvpError(
+        err instanceof Error
+          ? err.message
+          : '온라인 배틀 서버(127.0.0.1:8000)에 연결할 수 없습니다.'
+      );
+    }
+  };
+
+  const handleLeaveOnlineRoom = () => {
+    roomClientRef.current?.disconnect();
+    roomClientRef.current = null;
+    setPvpRoomState(null);
+    setPvpRole(null);
+    setPvpPingMs(null);
+    setPvpNotice(null);
+    setPvpError(null);
+  };
+
+  // Freeze match blueprints per matchId so extra room_state broadcasts NEVER remount BattleArenaViewport mid-match!
+  const pvpLockedMatch = useMemo(() => {
+    if (!pvpRoomState || pvpRoomState.phase !== 'playing' || !pvpRole || !blueprint) {
+      return null;
+    }
+    const mySlot = pvpRole === 'host' ? pvpRoomState.host : pvpRoomState.guest;
+    const oppSlot = pvpRole === 'host' ? pvpRoomState.guest : pvpRoomState.host;
+    return {
+      myName: mySlot?.name ?? pvpNickname,
+      oppName: oppSlot?.name ?? 'OPPONENT',
+      myBp: mySlot?.blueprint ?? blueprint,
+      oppBp: oppSlot?.blueprint ?? blueprint,
+      matchId: pvpRoomState.matchId,
+    };
+    // Intentionally keyed ONLY on match identity so WebSocket callbacks stay bound cleanly!
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pvpRoomState?.phase, pvpRoomState?.matchId, pvpRole, pvpMatchKey]);
+
+  const handleCopyRoomCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = code;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setPvpCodeCopied(true);
+    window.setTimeout(() => setPvpCodeCopied(false), 1800);
+  };
+
+  // === Physics Engine Testbed State ===
+  const [scenarioId, setScenarioId] = useState<ScenarioId>('arena');
+  const [testResetCounter, setTestResetCounter] = useState(0);
+  const [stepOnceCounter, setStepOnceCounter] = useState(0);
+  const [testTelemetry, setTestTelemetry] =
+    useState<EngineTelemetry>(INITIAL_TESTBED_TELEMETRY);
+  const [debug, setDebug] = useState<DebugViewSettings>({
+    showContacts: true,
+    showWireframe: false,
+    showVelocity: true,
+    timeScale: 1.0,
+    paused: false,
+    velocityIterations: 12,
+    substeps: 2,
+  });
+
+  // Load initial APEX FLIPPER preset -> 66-shape CAD Blueprint + Analyzed PBR Materials
+  useEffect(() => {
+    const p = PHOTO_PRESETS[0];
+    analyzePhotoToCADBlueprint(p.imageUrl, {
+      id: p.id,
+      name: p.name,
+      isPreset: true,
+      styleOverride: p.defaultStyle,
+      weaponOverride: p.defaultWeapon,
+      finishOverride: p.defaultFinish,
+      hasWedgeOverride: p.defaultHasWedge,
+      hasForksOverride: p.defaultHasForks,
+      accentIsEmissive: p.accentIsEmissive,
+      accentPlacement: p.accentPlacement,
+    }).then((bp) => {
+      setBlueprint(bp);
+    });
+  }, []);
+
+  // Load Rival Enemy CAD Blueprint whenever enemyPresetId changes!
+  useEffect(() => {
+    const p = PHOTO_PRESETS.find((x) => x.id === enemyPresetId) ?? PHOTO_PRESETS[1];
+    analyzePhotoToCADBlueprint(p.imageUrl, {
+      id: `enemy-${p.id}`,
+      name: p.name,
+      isPreset: true,
+      styleOverride: p.defaultStyle,
+      weaponOverride: p.defaultWeapon,
+      finishOverride: p.defaultFinish,
+      hasWedgeOverride: p.defaultHasWedge,
+      hasForksOverride: p.defaultHasForks,
+      accentIsEmissive: p.accentIsEmissive,
+      accentPlacement: p.accentPlacement,
+    }).then((bp) => {
+      setEnemyBlueprint(bp);
+    });
+  }, [enemyPresetId]);
+
+  const updateBlueprint = (patch: Partial<RobotCADBlueprint>) => {
+    setBlueprint((prev) => {
+      if (!prev) return prev;
+      const merged = { ...prev, ...patch };
+      return {
+        ...merged,
+        partsList: buildDetailedPartsList(merged),
+      };
+    });
+  };
+
+  const handleSelectStep = (step: ForgeStep) => {
+    setForgeStep(step);
+    if (step === 1) {
+      setExplodedFactor(0.45);
+      setWeaponTestActive(false);
+    } else if (step === 2) {
+      setExplodedFactor(0);
+      setWeaponTestActive(false);
+    } else if (step === 3) {
+      setExplodedFactor(0);
+      setWeaponTestActive(false);
+    } else if (step === 4) {
+      setExplodedFactor(0);
+      setWeaponTestActive(true);
+    } else {
+      setExplodedFactor(0);
+      setWeaponTestActive(true);
+    }
+  };
+
+  const handleSelectPreset = async (preset: (typeof PHOTO_PRESETS)[number]) => {
+    setUploadError(null);
+    const bp = await analyzePhotoToCADBlueprint(preset.imageUrl, {
+      id: preset.id,
+      name: preset.name,
+      isPreset: true,
+      styleOverride: preset.defaultStyle,
+      weaponOverride: preset.defaultWeapon,
+      finishOverride: preset.defaultFinish,
+      hasWedgeOverride: preset.defaultHasWedge,
+      hasForksOverride: preset.defaultHasForks,
+      accentIsEmissive: preset.accentIsEmissive,
+      accentPlacement: preset.accentPlacement,
+    });
+    setBlueprint(bp);
+    setExplodedFactor(0);
+  };
+
+  const processUploadedFile = async (file: File) => {
+    setUploadAnalyzing(true);
+    setUploadError(null);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      const cleanName = file.name.replace(/\.[^.]+$/, '').toUpperCase() || 'CUSTOM BOT';
+      // Pure 2-Pass Large Vision AI Parametric CAD Pipeline (no preset fallback)
+      const bp = await analyzePhotoToCADBlueprint(dataUrl, {
+        name: cleanName,
+        hintText: uploadHintText,
+        isPreset: false,
+      });
+      setBlueprint(bp);
+      setExplodedFactor(0);
+      setForgeStep(5);
+      setWeaponTestActive(true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUploadError(msg);
+      const h = await checkLocalVisionServerHealth();
+      setLocalVisionHealth(h);
+    } finally {
+      setUploadAnalyzing(false);
+    }
+  };
+
+  const handleUploadPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // Allow re-uploading the same file
+    if (!file) return;
+    await processUploadedFile(file);
+  };
+
+  const generatedPromptText = buildOptimizedRobotPrompt(promptLang, promptWeapon, promptConcept);
+
+  const handleCopyPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(generatedPromptText);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = generatedPromptText;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setPromptCopied(true);
+    window.setTimeout(() => setPromptCopied(false), 2000);
+  };
+
+  const currentScenario = SCENARIOS.find((s) => s.id === scenarioId) ?? SCENARIOS[0];
+
+  return (
+    <div className="w-screen h-screen flex flex-col bg-slate-950 text-slate-100">
+      {/* Top Bar */}
+      <header className="h-12 bg-slate-900 border-b border-slate-800 px-4 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-3">
+          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-cyan-500 via-blue-600 to-rose-600 flex items-center justify-center font-black text-xs shadow">
+            CAD
+          </div>
+          <h1 className="text-sm font-black tracking-tight text-slate-100">
+            5단계 정밀 도형 CAD 배틀로봇 제작소 &amp; 리얼 3D 물리 아레나
+          </h1>
+        </div>
+
+        {/* 4 Main Mode Tabs */}
+        <div className="flex bg-slate-950 p-1 rounded-lg border border-slate-800 gap-1">
+          <button
+            onClick={() => setActiveTab('forge')}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-bold transition ${
+              activeTab === 'forge'
+                ? 'bg-cyan-600 text-white shadow'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            1. 5단계 도형 제작소
+          </button>
+          <button
+            onClick={() => {
+              if (blueprint) {
+                setArenaResetKey((k) => k + 1);
+                setActiveTab('arena');
+              }
+            }}
+            disabled={!blueprint}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-bold transition ${
+              activeTab === 'arena'
+                ? 'bg-red-600 text-white shadow'
+                : 'text-slate-400 hover:text-slate-200 disabled:opacity-40'
+            }`}
+          >
+            <Swords className="w-3.5 h-3.5" />
+            2. AI 배틀 아레나
+          </button>
+          <button
+            onClick={() => setActiveTab('pvp')}
+            disabled={!blueprint}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-bold transition ${
+              activeTab === 'pvp'
+                ? 'bg-violet-600 text-white shadow'
+                : 'text-slate-400 hover:text-slate-200 disabled:opacity-40'
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5" />
+            3. 온라인 1v1 PvP
+            {pvpRoomState && (
+              <span className="ml-0.5 w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            )}
+          </button>
+          <button
+            onClick={() => setActiveTab('testbed')}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-bold transition ${
+              activeTab === 'testbed'
+                ? 'bg-emerald-600 text-white shadow'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Cpu className="w-3.5 h-3.5" />
+            4. 물리엔진 실험실
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {activeTab === 'pvp' && pvpRoomState && (
+            <>
+              <span className="px-2.5 py-1 rounded-lg bg-slate-800 border border-violet-500/60 text-xs font-mono font-bold text-violet-200">
+                방 [{pvpRoomState.roomCode}] · {pvpRole === 'host' ? '방장 HOST' : '게스트 GUEST'}
+              </span>
+              {pvpPingMs !== null && (
+                <span className="px-2 py-1 rounded-lg bg-emerald-950/70 border border-emerald-700/60 text-[11px] font-mono text-emerald-300 flex items-center gap-1">
+                  <Wifi className="w-3 h-3" />
+                  {pvpPingMs}ms
+                </span>
+              )}
+              {pvpRoomState.phase === 'playing' && (
+                <>
+                  <button
+                    onClick={() => roomClientRef.current?.requestRematch()}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold border border-slate-700"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
+                    재경기
+                  </button>
+                  <button
+                    onClick={() => roomClientRef.current?.backToLobby()}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold border border-slate-700 text-slate-200"
+                  >
+                    대기실로
+                  </button>
+                </>
+              )}
+              <button
+                onClick={handleLeaveOnlineRoom}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-950 hover:bg-rose-900 text-xs font-bold border border-rose-700 text-rose-200"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                나가기
+              </button>
+            </>
+          )}
+          {activeTab === 'arena' && (
+            <>
+              <select
+                value={enemyPresetId}
+                onChange={(e) => {
+                  setEnemyPresetId(e.target.value);
+                  setArenaResetKey((k) => k + 1);
+                }}
+                className="px-2 py-1 rounded-lg bg-slate-800 border border-slate-700 text-xs font-bold text-red-300"
+              >
+                {PHOTO_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    상대 AI: {p.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={() => setArenaShowContacts((v) => !v)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${
+                  arenaShowContacts
+                    ? 'bg-emerald-950 border-emerald-500 text-emerald-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-300'
+                }`}
+              >
+                접촉점 디버그
+              </button>
+              <button
+                onClick={() => setArenaResetKey((k) => k + 1)}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold border border-slate-700"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
+                재경기
+              </button>
+            </>
+          )}
+          {activeTab === 'forge' && blueprint && (
+            <button
+              onClick={() => {
+                setArenaResetKey((k) => k + 1);
+                setActiveTab('arena');
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-red-600 to-orange-500 hover:from-red-500 hover:to-orange-400 text-white text-xs font-black shadow-lg transition"
+            >
+              <Swords className="w-3.5 h-3.5" />
+              완성 로봇으로 아레나 출전!
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* ==================== TAB 1: 5-STEP PRECISION CAD FORGE ==================== */}
+      {activeTab === 'forge' && (
+        <div className="flex-1 flex flex-col min-h-0">
+          {/* Interactive 5-Step Pipeline Bar */}
+          <div className="bg-slate-900/90 border-b border-slate-800 px-4 py-2 flex items-center gap-2 overflow-x-auto shrink-0">
+            {FORGE_STEPS.map((st) => {
+              const active = forgeStep === st.step;
+              return (
+                <button
+                  key={st.step}
+                  onClick={() => handleSelectStep(st.step)}
+                  className={`flex-1 min-w-[170px] text-left px-3 py-1.5 rounded-lg border transition ${
+                    active
+                      ? 'bg-cyan-950/80 border-cyan-400 ring-1 ring-cyan-400/40'
+                      : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span
+                      className={`text-xs font-black ${
+                        active ? 'text-cyan-300' : 'text-slate-300'
+                      }`}
+                    >
+                      {st.label}
+                    </span>
+                    <CheckCircle2
+                      className={`w-3.5 h-3.5 ${
+                        active ? 'text-emerald-400' : 'text-slate-600'
+                      }`}
+                    />
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5 truncate">{st.desc}</div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex-1 flex min-h-0">
+            {/* Left Panel: Photo Selection + 50+ Geometric Parts BOM */}
+            <aside className="w-80 bg-slate-900 border-r border-slate-800 flex flex-col h-full shrink-0 overflow-y-auto p-3 space-y-3">
+              <div className="space-y-2">
+                <h2 className="text-xs font-black text-cyan-400 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4" />
+                  1단계: AI 이미지 분석 &amp; 정밀 CAD 설계도
+                </h2>
+
+                {/* Live Backend Large Vision AI (.env) Status Pill */}
+                <div
+                  className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold flex items-center justify-between ${
+                    localVisionHealth.configured
+                      ? 'bg-emerald-950/70 border-emerald-600/70 text-emerald-300'
+                      : localVisionHealth.reachable
+                      ? 'bg-amber-950/70 border-amber-600/70 text-amber-300'
+                      : 'bg-rose-950/70 border-rose-700/70 text-rose-300'
+                  }`}
+                >
+                  <span className="truncate">
+                    {localVisionHealth.configured
+                      ? `🧠 대형 비전 AI 활성 (${localVisionHealth.visionModel || localVisionHealth.provider})`
+                      : localVisionHealth.reachable
+                      ? '⚠️ .env 파일에 대형 비전 AI 키 입력 필요'
+                      : '⚠️ AI 설계 서버(8000) 연결 대기 중'}
+                  </span>
+                  <span className="font-mono text-[9px] shrink-0 ml-1">
+                    {localVisionHealth.configured
+                      ? 'ZERO-PRESET'
+                      : localVisionHealth.reachable
+                      ? '.ENV'
+                      : 'OFFLINE'}
+                  </span>
+                </div>
+
+                <input
+                  type="text"
+                  value={uploadHintText}
+                  onChange={(e) => setUploadHintText(e.target.value)}
+                  placeholder="(선택) 구조 보충 메모 (예: 해머쏘 팔이 위에서 내려찍음)"
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+                />
+
+                <label
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDraggingPhoto(true);
+                  }}
+                  onDragLeave={() => setIsDraggingPhoto(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDraggingPhoto(false);
+                    const file = e.dataTransfer.files?.[0];
+                    if (file && file.type.startsWith('image/')) {
+                      void processUploadedFile(file);
+                    }
+                  }}
+                  className={`cursor-pointer w-full py-2.5 px-3 rounded-xl text-white text-xs font-black flex items-center justify-center gap-2 shadow-lg transition border-2 border-dashed ${
+                    isDraggingPhoto
+                      ? 'bg-emerald-600 border-emerald-300 scale-[1.01]'
+                      : 'bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 border-cyan-400/50'
+                  }`}
+                >
+                  <ImagePlus className="w-4 h-4" />
+                  {uploadAnalyzing
+                    ? '대형 비전 AI 2-Pass 백지 도면 설계·3D 조립 중...'
+                    : '내 사진 업로드 / 드래그 → 백지 도면·3D 생성'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleUploadPhoto}
+                    className="hidden"
+                  />
+                </label>
+
+                {uploadError && (
+                  <div className="bg-rose-950/80 border border-rose-500/80 rounded-xl p-2.5 text-[10px] text-rose-200 whitespace-pre-line leading-relaxed space-y-1">
+                    <div className="font-black text-rose-300">
+                      ❌ 대형 비전 AI 백지 설계 실행 불가 (기존 프리셋 대체 안 함)
+                    </div>
+                    <div>{uploadError}</div>
+                  </div>
+                )}
+
+                {/* AI Image Generation Prompt Builder & One-Click Copy */}
+                <div className="bg-slate-950/90 border border-slate-700/80 rounded-xl overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowPromptHelper((v) => !v)}
+                    className="w-full px-2.5 py-2 flex items-center justify-between text-[11px] font-bold text-amber-300 hover:bg-slate-900 transition"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Copy className="w-3.5 h-3.5 text-cyan-400" />
+                      AI 그림 생성 프롬프트 복사 (인식률 최적화)
+                    </span>
+                    {showPromptHelper ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                  </button>
+
+                  {showPromptHelper && (
+                    <div className="px-2.5 pb-2.5 pt-1 space-y-2 border-t border-slate-800 text-[10px]">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-slate-400">ChatGPT · Gemini · 미드저니용</span>
+                        <div className="flex bg-slate-900 rounded p-0.5 border border-slate-700">
+                          <button
+                            type="button"
+                            onClick={() => setPromptLang('en')}
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                              promptLang === 'en'
+                                ? 'bg-cyan-600 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            영어(추천)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPromptLang('ko')}
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                              promptLang === 'ko'
+                                ? 'bg-cyan-600 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            한국어
+                          </button>
+                        </div>
+                      </div>
+
+                      <select
+                        value={promptWeapon}
+                        onChange={(e) => setPromptWeapon(e.target.value as CADWeaponType)}
+                        className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[10px] text-amber-300"
+                      >
+                        {Object.entries(WEAPON_LABELS).map(([k, label]) => (
+                          <option key={k} value={k}>
+                            무기 구도: {label}
+                          </option>
+                        ))}
+                      </select>
+
+                      <input
+                        type="text"
+                        value={promptConcept}
+                        onChange={(e) => setPromptConcept(e.target.value)}
+                        placeholder={
+                          promptLang === 'en'
+                            ? '색상/컨셉 (예: crimson red & gold armor, heavy tank)'
+                            : '색상/컨셉 (예: 진한 빨강 & 골드 장갑, 중장갑 탱크)'
+                        }
+                        className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-[10px] text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+                      />
+
+                      <textarea
+                        readOnly
+                        rows={4}
+                        value={generatedPromptText}
+                        onFocus={(e) => e.currentTarget.select()}
+                        className="w-full p-2 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-300 font-mono leading-relaxed resize-none focus:outline-none focus:border-cyan-500"
+                      />
+
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyPrompt()}
+                        className={`w-full py-1.5 rounded-lg text-[11px] font-black flex items-center justify-center gap-1.5 transition ${
+                          promptCopied
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-800 hover:bg-cyan-700 text-cyan-200 border border-cyan-600/50'
+                        }`}
+                      >
+                        {promptCopied ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            복사 완료! AI에 붙여넣어 이미지를 생성하세요
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            최적화 프롬프트 원클릭 복사
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {blueprint?.recognitionReport?.isCustomUpload && (
+                  <div className="bg-emerald-950/60 border border-emerald-600/60 rounded-xl p-2 text-[10px] space-y-1.5">
+                    <div className="font-black text-emerald-300 flex items-center justify-between">
+                      <span>✅ 1단계 사진 분석 → 설계도·조립 완료</span>
+                      <span className="font-mono text-[9px] text-cyan-300">
+                        {blueprint.partsList.length}파츠
+                      </span>
+                    </div>
+                    {blueprint.recognitionReport.analysisChecklist ? (
+                      <ul className="space-y-0.5 text-[9px] text-slate-200 leading-snug bg-slate-950/70 p-1.5 rounded border border-emerald-800/50">
+                        {blueprint.recognitionReport.analysisChecklist.map((line, i) => (
+                          <li key={i}>{line}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <div className="text-slate-200">
+                        차체: <strong>{blueprint.recognitionReport.detectedStyleLabel}</strong> · 무기:{' '}
+                        <strong className="text-amber-300">
+                          {blueprint.recognitionReport.detectedWeaponLabel}
+                        </strong>
+                      </div>
+                    )}
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      <span className="text-[9px] text-slate-400">추출 색상:</span>
+                      {blueprint.recognitionReport.dominantColorsHex.map((hex, i) => (
+                        <span
+                          key={i}
+                          className="w-4 h-4 rounded border border-slate-500 inline-block"
+                          style={{ backgroundColor: hex }}
+                          title={hex}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="border-t border-slate-800 pt-2.5 space-y-1.5">
+                <div className="text-[11px] font-bold text-amber-400">
+                  AI 배틀로봇 6종 (58~66파츠 · 12~14종 도형)
+                </div>
+                {PHOTO_PRESETS.map((item) => (
+                  <button
+                    key={item.id}
+                    onClick={() => handleSelectPreset(item)}
+                    className={`w-full text-left p-2 rounded-xl border transition flex items-center gap-2.5 ${
+                      blueprint?.sourceImageUrl === item.imageUrl
+                        ? 'bg-cyan-950/50 border-cyan-500 ring-1 ring-cyan-500/40'
+                        : 'bg-slate-800/70 border-slate-700/70 hover:bg-slate-800'
+                    }`}
+                  >
+                    <img
+                      src={item.imageUrl}
+                      alt={item.name}
+                      className="w-12 h-12 rounded-lg object-cover bg-white shrink-0 border border-slate-600"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-black text-slate-100 truncate">
+                        {item.name}
+                      </div>
+                      <span className="inline-block text-[9px] px-1.5 py-0.5 rounded bg-slate-900 text-amber-300 border border-slate-700 mt-0.5">
+                        {item.badge}
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {/* Full 50+ Multi-Shape & 5-Material Durability BOM */}
+              {blueprint && (
+                <div className="border-t border-slate-800 pt-2.5 flex-1 flex flex-col min-h-0">
+                  <div className="text-[11px] font-bold text-emerald-400 flex items-center justify-between mb-1">
+                    <span className="flex items-center gap-1">
+                      <Layers className="w-3.5 h-3.5" />
+                      5대 물질·내구도 BOM
+                    </span>
+                    <span className="font-mono bg-emerald-950 border border-emerald-700/60 px-1.5 py-0.5 rounded text-[10px]">
+                      {new Set(blueprint.partsList.map((p) => p.primitive)).size}종 ·{' '}
+                      {blueprint.partsList.length}블럭
+                    </span>
+                  </div>
+                  {/* 5 Material Categories Breakdown */}
+                  <div className="grid grid-cols-2 gap-1 mb-1.5">
+                    {(Object.keys(MATERIAL_CATEGORY_SPECS) as StructuralCategory[]).map((cat) => {
+                      const spec = MATERIAL_CATEGORY_SPECS[cat];
+                      const count = blueprint.partsList.filter(
+                        (p) => p.structuralCategory === cat
+                      ).length;
+                      return (
+                        <div
+                          key={cat}
+                          className={`text-[9px] px-1.5 py-0.5 rounded border flex justify-between font-mono ${spec.colorClass}`}
+                        >
+                          <span className="truncate">{spec.shortLabel}</span>
+                          <span className="font-bold">{count}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="space-y-1 overflow-y-auto pr-1 flex-1">
+                    {blueprint.partsList.map((part, idx) => {
+                      const catSpec = MATERIAL_CATEGORY_SPECS[part.structuralCategory];
+                      return (
+                        <div
+                          key={part.id}
+                          className="flex items-center justify-between bg-slate-950/90 px-2 py-1 rounded border border-slate-800 text-[10px] gap-1"
+                        >
+                          <span className="text-slate-200 truncate">
+                            <span className="text-slate-500 font-mono mr-1">
+                              {(idx + 1).toString().padStart(2, '0')}
+                            </span>
+                            {part.name}
+                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="text-[9px] font-mono text-slate-400">
+                              {part.durabilityHp}HP
+                            </span>
+                            <span
+                              className={`text-[8px] px-1 py-0.5 rounded border font-mono ${catSpec.colorClass}`}
+                              title={`${catSpec.label} · ${PRIMITIVE_LABELS[part.primitive]}`}
+                            >
+                              {catSpec.shortLabel}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </aside>
+
+            {/* Center: 3D CAD Viewport + Source Photo + 2D Blueprint + Step 3 Alignment Verifier */}
+            <main className="flex-1 relative min-w-0 bg-slate-950">
+              {blueprint && (
+                <CADForgePreview3D
+                  blueprint={blueprint}
+                  forgeStep={forgeStep}
+                  explodedFactor={explodedFactor}
+                  weaponTestActive={weaponTestActive}
+                  showColliderBox={showColliderBox}
+                  onAlignmentReport={setAlignmentReport}
+                  onSwatchesReady={setSwatches}
+                />
+              )}
+
+              {/* Left Overlay: Source Photo + Multi-Shape 2D Blueprint Schematic */}
+              {blueprint && (
+                <div className="absolute top-3 left-3 flex flex-col gap-2 pointer-events-none">
+                  <div className="bg-slate-900/90 border border-slate-700 rounded-xl p-2 shadow-2xl backdrop-blur w-60">
+                    <div className="text-[10px] font-bold text-slate-300 mb-1 flex justify-between">
+                      <span>원본 AI 사진</span>
+                      <span className="text-cyan-300">
+                        {new Set(blueprint.partsList.map((p) => p.primitive)).size}종 ·{' '}
+                        {blueprint.partsList.length}파츠
+                      </span>
+                    </div>
+                    <img
+                      src={blueprint.sourceImageUrl}
+                      alt="Source Photo"
+                      className="w-full h-28 object-contain bg-white rounded border border-slate-700"
+                    />
+                  </div>
+                  <BlueprintDiagram2D blueprint={blueprint} />
+                </div>
+              )}
+
+              {/* Top-Right Step 3 Automated Ground & Alignment Verification Card */}
+              {alignmentReport && (
+                <div className="absolute top-3 right-3 bg-slate-950/90 border border-emerald-700/60 rounded-xl p-2.5 shadow-2xl backdrop-blur w-56 text-[11px] font-mono space-y-1">
+                  <div className="font-sans font-black text-xs text-emerald-400 flex items-center justify-between border-b border-slate-800 pb-1">
+                    <span>3단계 접지·방향 자동검증</span>
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 text-[10px]">
+                      {alignmentReport.wheelsGroundedPass ? 'ALL PASS' : 'CHECK'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">4바퀴 최저 Y:</span>
+                    <span className="text-emerald-300">
+                      {alignmentReport.maxWheelGroundErrorM.toFixed(4)} m
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">차체 지상고:</span>
+                    <span className="text-cyan-300">
+                      {(alignmentReport.chassisClearanceM * 100).toFixed(1)} cm
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">수평 기울기:</span>
+                    <span className="text-emerald-300">{alignmentReport.tiltDeg.toFixed(1)}° (수평)</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">정면 정렬:</span>
+                    <span className="text-cyan-300">-Z 전진축 일치</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">구성 도형 수:</span>
+                    <span className="text-amber-300 font-bold">
+                      {alignmentReport.totalShapeCount} 개
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Bottom Interactive Controls: Weapon Test + Exploded View + Step Navigation */}
+              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-slate-900/95 border border-slate-700 px-4 py-2 rounded-2xl shadow-2xl flex items-center gap-3 backdrop-blur">
+                <button
+                  onClick={() => {
+                    if (forgeStep < 4) setForgeStep(4);
+                    setWeaponTestActive((v) => !v);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
+                    weaponTestActive && forgeStep >= 4
+                      ? 'bg-red-600 hover:bg-red-500 text-white'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                  }`}
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  {weaponTestActive && forgeStep >= 4 ? '4단계 무기·휠 작동 중' : '4단계 무기 작동 테스트'}
+                </button>
+
+                <div className="flex items-center gap-2 border-l border-slate-700 pl-3">
+                  <span className="text-[11px] font-bold text-cyan-300 whitespace-nowrap">
+                    도형 분해도
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={explodedFactor}
+                    onChange={(e) => setExplodedFactor(Number(e.target.value))}
+                    className="w-24 accent-cyan-500"
+                  />
+                </div>
+
+                <button
+                  onClick={() => setShowColliderBox((v) => !v)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
+                    showColliderBox
+                      ? 'bg-emerald-950 border-emerald-500 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  콜라이더
+                </button>
+              </div>
+            </main>
+
+            {/* Right Panel: Step 5 Procedural PBR Material Analysis + Parametric Controls */}
+            <aside className="w-80 bg-slate-900 border-l border-slate-800 p-3 flex flex-col gap-3 shrink-0 overflow-y-auto">
+              <div className="border-b border-slate-800 pb-2">
+                <h2 className="text-xs font-black text-amber-400 flex items-center gap-1.5">
+                  <Palette className="w-4 h-4" />
+                  5단계: 사진 질감·색상 포인트 PBR 분석
+                </h2>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  사진을 그대로 붙이지 않고, 분석된 금속 질감과 포인트 위치를 현재 로봇 부위에 절차적 PBR로 도장합니다.
+                </p>
+              </div>
+
+              {blueprint && (
+                <>
+                  {/* Analyzed Material Swatches */}
+                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 space-y-2 text-[11px]">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400">분석된 표면 질감</span>
+                      <span className="font-bold text-cyan-300">
+                        {blueprint.materialProfile.finishLabel}
+                      </span>
+                    </div>
+                    <select
+                      value={blueprint.materialProfile.finish}
+                      onChange={(e) => {
+                        const f = e.target.value as SurfaceFinish;
+                        updateBlueprint({
+                          materialProfile: {
+                            ...blueprint.materialProfile,
+                            finish: f,
+                            finishLabel: finishLabelOf(f),
+                            metalness: f === 'brushed-gunmetal' ? 0.78 : f === 'matte-titanium' ? 0.48 : 0.64,
+                            roughness: f === 'brushed-gunmetal' ? 0.34 : f === 'matte-titanium' ? 0.56 : 0.32,
+                          },
+                        });
+                      }}
+                      className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200"
+                    >
+                      <option value="brushed-gunmetal">브러시드 건메탈 스틸 (APEX)</option>
+                      <option value="matte-titanium">매트 파우더코팅 티타늄 (REAPER)</option>
+                      <option value="metallic-paint">메탈릭 컴뱃 페인트 + 리벳 (MINOTAUR)</option>
+                    </select>
+
+                    {swatches && (
+                      <div className="grid grid-cols-3 gap-1.5 pt-1">
+                        <div className="text-center">
+                          <img
+                            src={swatches.armorPrimary}
+                            alt="Armor PBR"
+                            className="w-full h-11 object-cover rounded border border-slate-700"
+                          />
+                          <span className="text-[9px] text-slate-400">주장갑 PBR</span>
+                        </div>
+                        <div className="text-center">
+                          <img
+                            src={swatches.steelMachined}
+                            alt="Steel PBR"
+                            className="w-full h-11 object-cover rounded border border-slate-700"
+                          />
+                          <span className="text-[9px] text-slate-400">가공 스틸</span>
+                        </div>
+                        <div className="text-center">
+                          <img
+                            src={swatches.accent}
+                            alt="Point Color"
+                            className="w-full h-11 object-cover rounded border border-slate-700"
+                          />
+                          <span className="text-[9px] text-slate-400">포인트 컬러</span>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="text-[10px] text-slate-400 bg-slate-900/90 p-2 rounded border border-slate-800">
+                      <strong className="text-amber-300">포인트 적용 위치:</strong>{' '}
+                      {blueprint.materialProfile.accentPlacementSummary}
+                    </div>
+
+                    {/* Fine-tune PBR sliders */}
+                    <div className="space-y-1 pt-1">
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">금속 광택 (Metalness)</span>
+                        <span className="font-mono text-cyan-300">
+                          {Math.round(blueprint.materialProfile.metalness * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.1}
+                        max={0.95}
+                        step={0.05}
+                        value={blueprint.materialProfile.metalness}
+                        onChange={(e) =>
+                          updateBlueprint({
+                            materialProfile: {
+                              ...blueprint.materialProfile,
+                              metalness: Number(e.target.value),
+                            },
+                          })
+                        }
+                        className="w-full accent-cyan-500"
+                      />
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">표면 마모·스크래치</span>
+                        <span className="font-mono text-amber-300">
+                          {Math.round(blueprint.materialProfile.wearIntensity * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={blueprint.materialProfile.wearIntensity}
+                        onChange={(e) =>
+                          updateBlueprint({
+                            materialProfile: {
+                              ...blueprint.materialProfile,
+                              wearIntensity: Number(e.target.value),
+                            },
+                          })
+                        }
+                        className="w-full accent-amber-500"
+                      />
+                    </div>
+
+                    {/* Color Pickers */}
+                    <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-slate-800">
+                      <label className="flex flex-col items-center gap-0.5 bg-slate-900 p-1 rounded border border-slate-800 cursor-pointer">
+                        <input
+                          type="color"
+                          value={blueprint.palette.primary}
+                          onChange={(e) =>
+                            updateBlueprint({
+                              palette: { ...blueprint.palette, primary: e.target.value },
+                            })
+                          }
+                          className="w-8 h-4 bg-transparent cursor-pointer"
+                        />
+                        <span className="text-[9px] text-slate-400">주장갑</span>
+                      </label>
+                      <label className="flex flex-col items-center gap-0.5 bg-slate-900 p-1 rounded border border-slate-800 cursor-pointer">
+                        <input
+                          type="color"
+                          value={blueprint.palette.secondary}
+                          onChange={(e) =>
+                            updateBlueprint({
+                              palette: { ...blueprint.palette, secondary: e.target.value },
+                            })
+                          }
+                          className="w-8 h-4 bg-transparent cursor-pointer"
+                        />
+                        <span className="text-[9px] text-slate-400">보조장갑</span>
+                      </label>
+                      <label className="flex flex-col items-center gap-0.5 bg-slate-900 p-1 rounded border border-slate-800 cursor-pointer">
+                        <input
+                          type="color"
+                          value={blueprint.palette.accent}
+                          onChange={(e) =>
+                            updateBlueprint({
+                              palette: {
+                                ...blueprint.palette,
+                                accent: e.target.value,
+                                rim:
+                                  blueprint.chassisStyle === 'low-stealth'
+                                    ? blueprint.palette.rim
+                                    : e.target.value,
+                              },
+                            })
+                          }
+                          className="w-8 h-4 bg-transparent cursor-pointer"
+                        />
+                        <span className="text-[9px] text-slate-400">포인트색</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* Geometry & Weapon Module Controls */}
+                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 space-y-2 text-[11px]">
+                    <div className="font-bold text-emerald-400 flex items-center gap-1">
+                      <Box className="w-3.5 h-3.5" /> 도형 설계도 &amp; 분리 무기 변경
+                    </div>
+                    <select
+                      value={blueprint.chassisStyle}
+                      onChange={(e) => {
+                        const nextStyle = e.target.value as CADChassisStyle;
+                        if (nextStyle === 'photo-scratch' && blueprint.scratchBlocks?.length) {
+                          updateBlueprint({ chassisStyle: nextStyle });
+                          return;
+                        }
+                        const props = getChassisProportions(nextStyle);
+                        updateBlueprint({
+                          chassisStyle: nextStyle,
+                          chassisWidth: props.chassisWidth,
+                          chassisHeight: props.chassisHeight,
+                          chassisLength: props.chassisLength,
+                          wheelRadius: props.wheelRadius,
+                          wheelWidth: props.wheelWidth,
+                          wheelTrackOffset: props.wheelTrackOffset,
+                          wheelBaseRatio: props.wheelBaseRatio,
+                        });
+                      }}
+                      className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-cyan-300"
+                    >
+                      {Object.entries(CHASSIS_STYLE_LABELS)
+                        .filter(
+                          ([k]) =>
+                            k !== 'photo-scratch' ||
+                            Boolean(blueprint.scratchBlocks && blueprint.scratchBlocks.length > 0)
+                        )
+                        .map(([k, label]) => (
+                          <option key={k} value={k}>
+                            차체: {label}
+                          </option>
+                        ))}
+                    </select>
+                    <select
+                      value={blueprint.weaponType}
+                      onChange={(e) =>
+                        updateBlueprint({ weaponType: e.target.value as CADWeaponType })
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-amber-300"
+                    >
+                      {Object.entries(WEAPON_LABELS).map(([k, label]) => (
+                        <option key={k} value={k}>
+                          무기: {label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={blueprint.secondaryAttachment ?? 'none'}
+                      onChange={(e) =>
+                        updateBlueprint({
+                          secondaryAttachment: e.target.value as SecondaryAttachmentType,
+                        })
+                      }
+                      className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-sky-300"
+                    >
+                      {Object.entries(ATTACHMENT_LABELS).map(([k, label]) => (
+                        <option key={k} value={k}>
+                          보조장비: {label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={blueprint.wheelStyle ?? 'standard-4wd'}
+                      onChange={(e) => {
+                        const ws = e.target.value as CADWheelStyle;
+                        const nextR =
+                          ws === 'oversized-2wd'
+                            ? Math.max(0.5, blueprint.wheelRadius)
+                            : ws === 'heavy-6wd'
+                            ? Math.min(0.36, blueprint.wheelRadius)
+                            : blueprint.wheelRadius;
+                        updateBlueprint({
+                          wheelStyle: ws,
+                          wheelRadius: nextR,
+                          wheelWidth: Math.round(nextR * (ws === 'oversized-2wd' ? 0.56 : 0.8) * 100) / 100,
+                        });
+                      }}
+                      className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-emerald-300"
+                    >
+                      {Object.entries(WHEEL_STYLE_LABELS).map(([k, label]) => (
+                        <option key={k} value={k}>
+                          구동부: {label}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">차체 폭 × 길이</span>
+                      <span className="font-mono text-slate-200">
+                        {blueprint.chassisWidth.toFixed(2)}m × {blueprint.chassisLength.toFixed(2)}m
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1.25}
+                      max={2.2}
+                      step={0.05}
+                      value={blueprint.chassisWidth}
+                      onChange={(e) => updateBlueprint({ chassisWidth: Number(e.target.value) })}
+                      className="w-full accent-cyan-500"
+                    />
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">바퀴/궤도 크기 (y=0 자동접지)</span>
+                      <span className="font-mono text-amber-300">
+                        Ø{(blueprint.wheelRadius * 2).toFixed(2)}m
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.18}
+                      max={0.65}
+                      step={0.01}
+                      value={blueprint.wheelRadius}
+                      onChange={(e) => {
+                        const nextR = Number(e.target.value);
+                        updateBlueprint({
+                          wheelRadius: nextR,
+                          wheelWidth: Math.round(nextR * 0.78 * 100) / 100,
+                        });
+                      }}
+                      className="w-full accent-amber-500"
+                    />
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">무기 크기 스케일</span>
+                      <span className="font-mono text-rose-300">
+                        {blueprint.weaponScale.toFixed(2)}×
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.65}
+                      max={1.55}
+                      step={0.05}
+                      value={blueprint.weaponScale}
+                      onChange={(e) => updateBlueprint({ weaponScale: Number(e.target.value) })}
+                      className="w-full accent-rose-500"
+                    />
+                  </div>
+
+                  <button
+                    onClick={() => {
+                      setArenaResetKey((k) => k + 1);
+                      setActiveTab('arena');
+                    }}
+                    className="mt-auto w-full py-2.5 rounded-xl bg-gradient-to-r from-red-600 to-orange-500 hover:from-red-500 hover:to-orange-400 text-white text-sm font-black flex items-center justify-center gap-2 shadow-xl transition"
+                  >
+                    <Swords className="w-4 h-4" />
+                    완성된 로봇으로 전투 시작!
+                  </button>
+                </>
+              )}
+            </aside>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 2: 3D PHYSICS BATTLE ARENA ==================== */}
+      {activeTab === 'arena' && blueprint && (
+        <div className="flex-1 flex min-h-0">
+          <main className="flex-1 relative min-w-0">
+            <BattleArenaViewport
+              blueprint={blueprint}
+              enemyBlueprint={enemyBlueprint}
+              resetCounter={arenaResetKey}
+              showContacts={arenaShowContacts}
+              virtualKeysRef={virtualKeysRef}
+              weaponTriggerCounter={weaponTriggerCounter}
+              onTelemetry={setArenaTelemetry}
+            />
+
+            {/* Top Immobilization K.O. Battle HUD */}
+            <div className="absolute top-3 left-4 right-4 pointer-events-none flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-4 bg-slate-950/90 border border-slate-800 px-4 py-2.5 rounded-xl backdrop-blur shadow-2xl">
+                {/* Player Mobility & Integrity */}
+                <div className="flex-1">
+                  <div className="flex justify-between items-center text-xs font-black mb-1">
+                    <span className="text-cyan-400 flex items-center gap-1.5">
+                      {blueprint.name}
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-emerald-300">
+                        휠 {(arenaTelemetry.playerDamage?.wheelsIntact.filter(Boolean).length ?? 4)}/4
+                      </span>
+                    </span>
+                    <span className="font-mono text-slate-300 text-[11px]">
+                      잔존 {Math.max(0, 100 - (arenaTelemetry.playerDamage?.destructionPct ?? 0)).toFixed(0)}%
+                      <span className="text-slate-500 ml-1.5">
+                        ({arenaTelemetry.playerDamage?.detachedParts ?? 0} 이탈)
+                      </span>
+                    </span>
+                  </div>
+                  <div className="w-full h-3 bg-slate-900 rounded-full overflow-hidden border border-slate-700">
+                    <div
+                      className={`h-full transition-all duration-150 ${
+                        arenaTelemetry.playerImmob?.immobilized
+                          ? 'bg-gradient-to-r from-red-600 to-amber-500 animate-pulse'
+                          : 'bg-gradient-to-r from-cyan-500 to-emerald-400'
+                      }`}
+                      style={{
+                        width: `${Math.max(
+                          0,
+                          100 - (arenaTelemetry.playerDamage?.destructionPct ?? 0)
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div className="text-center px-2">
+                  <div className="text-xs font-black text-amber-400">VS</div>
+                  <div className="text-[9px] font-mono text-cyan-300 font-bold">이동 불가 K.O.</div>
+                </div>
+
+                {/* Enemy Mobility & Integrity */}
+                <div className="flex-1">
+                  <div className="flex justify-between items-center text-xs font-black mb-1">
+                    <span className="font-mono text-slate-300 text-[11px]">
+                      ({arenaTelemetry.enemyDamage?.detachedParts ?? 0} 이탈){' '}
+                      <span className="text-amber-300 ml-1">
+                        잔존 {Math.max(0, 100 - (arenaTelemetry.enemyDamage?.destructionPct ?? 0)).toFixed(0)}%
+                      </span>
+                    </span>
+                    <span className="text-red-400 flex items-center gap-1.5">
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300">
+                        휠 {(arenaTelemetry.enemyDamage?.wheelsIntact.filter(Boolean).length ?? 4)}/4
+                      </span>
+                      {arenaTelemetry.enemyName} (AI)
+                    </span>
+                  </div>
+                  <div className="w-full h-3 bg-slate-900 rounded-full overflow-hidden border border-slate-700">
+                    <div
+                      className={`h-full transition-all duration-150 ml-auto ${
+                        arenaTelemetry.enemyImmob?.immobilized
+                          ? 'bg-gradient-to-r from-amber-500 to-yellow-300 animate-pulse'
+                          : 'bg-gradient-to-r from-red-600 to-orange-500'
+                      }`}
+                      style={{
+                        width: `${Math.max(
+                          0,
+                          100 - (arenaTelemetry.enemyDamage?.destructionPct ?? 0)
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Live BattleBots 5-Second Immobilization Count-Out Banner! */}
+              {arenaTelemetry.winner === 'none' && arenaTelemetry.enemyImmob?.immobilized && (
+                <div className="mx-auto px-5 py-1.5 rounded-full bg-emerald-950/90 border border-emerald-400 text-emerald-200 text-xs font-black font-mono shadow-xl backdrop-blur">
+                  ⏱️ 상대 이동 불가 ({arenaTelemetry.enemyImmob.reasonLabel}) · K.O. 카운트다운{' '}
+                  {arenaTelemetry.enemyImmob.countdownRemainingSec.toFixed(1)}초!
+                </div>
+              )}
+              {arenaTelemetry.winner === 'none' && arenaTelemetry.playerImmob?.immobilized && (
+                <div className="mx-auto px-5 py-1.5 rounded-full bg-red-950/90 border border-red-400 text-red-200 text-xs font-black font-mono shadow-xl backdrop-blur animate-pulse">
+                  ⚠️ 아군 이동 불가 ({arenaTelemetry.playerImmob.reasonLabel}) · K.O.까지{' '}
+                  {arenaTelemetry.playerImmob.countdownRemainingSec.toFixed(1)}초! (플리퍼는 SPACE로 복귀!)
+                </div>
+              )}
+
+              {arenaTelemetry.winner !== 'none' && (
+                <div className="mx-auto px-5 py-2 rounded-full bg-amber-500/25 border border-amber-400 text-amber-200 text-sm font-black flex items-center gap-2 shadow-xl backdrop-blur animate-bounce">
+                  <Trophy className="w-4 h-4" />
+                  {arenaTelemetry.winner === 'player'
+                    ? `이동 불가 K.O. VICTORY! ${blueprint.name} 승리! (${arenaTelemetry.koReason})`
+                    : `이동 불가 K.O. DEFEAT! (${arenaTelemetry.koReason})`}
+                </div>
+              )}
+            </div>
+
+            <div className="absolute bottom-3 left-3 flex items-center gap-1.5 bg-slate-950/90 border border-slate-700 px-3 py-2 rounded-xl backdrop-blur shadow-xl">
+              {[
+                { k: 'w', label: 'W 전진' },
+                { k: 's', label: 'S 후진' },
+                { k: 'a', label: 'A 좌회전' },
+                { k: 'd', label: 'D 우회전' },
+              ].map((btn) => (
+                <button
+                  key={btn.k}
+                  onMouseDown={() => virtualKeysRef.current.add(btn.k)}
+                  onMouseUp={() => virtualKeysRef.current.delete(btn.k)}
+                  onMouseLeave={() => virtualKeysRef.current.delete(btn.k)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold border transition select-none ${
+                    arenaTelemetry.activeKeys.includes(btn.k)
+                      ? 'bg-cyan-500 border-cyan-300 text-slate-950 scale-105'
+                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  {btn.label}
+                </button>
+              ))}
+              <button
+                onMouseDown={() => {
+                  virtualKeysRef.current.add(' ');
+                  setWeaponTriggerCounter((c) => c + 1);
+                }}
+                onMouseUp={() => virtualKeysRef.current.delete(' ')}
+                onMouseLeave={() => virtualKeysRef.current.delete(' ')}
+                className="px-3 py-1.5 rounded-lg text-xs font-mono font-black bg-red-600 hover:bg-red-500 active:scale-95 text-white border border-red-400 shadow"
+              >
+                SPACE 무기작동!
+              </button>
+            </div>
+          </main>
+
+          <aside className="w-80 bg-slate-900 border-l border-slate-800 p-3 flex flex-col gap-3 shrink-0 overflow-y-auto">
+            <div className="flex items-center gap-2.5 bg-slate-950 p-2 rounded-xl border border-slate-800">
+              <img
+                src={blueprint.sourceImageUrl}
+                alt={blueprint.name}
+                className="w-14 h-14 rounded-lg object-cover bg-white border border-slate-700"
+              />
+              <div>
+                <div className="text-xs font-black text-white">{blueprint.name}</div>
+                <div className="text-[10px] text-cyan-400">
+                  {WEAPON_LABELS[blueprint.weaponType]}
+                </div>
+                <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                  {arenaTelemetry.stats.stepTimeMs.toFixed(2)} ms/step ·{' '}
+                  {arenaTelemetry.stats.contactPointCount} contacts
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+              <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
+                <div className="text-[10px] text-slate-500">주행 속도</div>
+                <div className="text-base font-bold text-sky-300">
+                  {arenaTelemetry.playerSpeed.toFixed(1)} m/s
+                </div>
+              </div>
+              <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
+                <div className="text-[10px] text-slate-500">무기 회전수</div>
+                <div className="text-base font-bold text-red-400">
+                  {arenaTelemetry.weaponRpm.toFixed(0)} RPM
+                </div>
+              </div>
+              <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
+                <div className="text-[10px] text-slate-500">무기 회전 에너지</div>
+                <div className="text-base font-bold text-orange-300">
+                  {arenaTelemetry.weaponEnergyJ.toFixed(0)} J
+                </div>
+              </div>
+              <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
+                <div className="text-[10px] text-slate-500">적 기동 상태</div>
+                <div className="text-xs font-bold text-amber-300 mt-0.5 truncate">
+                  {arenaTelemetry.enemyImmob?.reasonLabel ?? '정상 기동 중'}
+                </div>
+              </div>
+            </div>
+
+            {/* 5-Material Category Live Durability Bars (Enemy Target) */}
+            {arenaTelemetry.enemyDamage && (
+              <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 space-y-1.5">
+                <div className="text-[11px] font-bold text-red-400 flex justify-between">
+                  <span>적 부위별 재질 내구도 ({arenaTelemetry.enemyName})</span>
+                  <span className="font-mono text-amber-300">
+                    {arenaTelemetry.enemyDamage.detachedParts}/{arenaTelemetry.enemyDamage.totalParts} 이탈
+                  </span>
+                </div>
+                {(Object.keys(MATERIAL_CATEGORY_SPECS) as StructuralCategory[]).map((cat) => {
+                  const spec = MATERIAL_CATEGORY_SPECS[cat];
+                  const st = arenaTelemetry.enemyDamage!.byCategory[cat];
+                  return (
+                    <div key={cat} className="space-y-0.5">
+                      <div className="flex justify-between text-[10px] font-mono">
+                        <span className="text-slate-300">{spec.label}</span>
+                        <span className="text-slate-400">
+                          {st.intact}/{st.total} ({st.hpPct}%)
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full ${spec.barColor} transition-all duration-150`}
+                          style={{ width: `${st.hpPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Detached Parts Combat Feed */}
+            <div className="flex-1 bg-slate-950 p-2.5 rounded-xl border border-slate-800 flex flex-col min-h-[140px]">
+              <div className="text-[11px] font-bold text-amber-400 flex items-center gap-1.5 mb-2">
+                <Flame className="w-3.5 h-3.5" />
+                실시간 파츠 파손·이탈 로그
+              </div>
+              {arenaTelemetry.detachedLogs.length === 0 ? (
+                <div className="text-[11px] text-slate-500 text-center my-auto">
+                  무기 타격 또는 고속 충돌로 상대 바퀴·동력 코어를 파괴하거나 전복시켜 5초간 못 움직이게 만들면 K.O. 승리합니다!
+                </div>
+              ) : (
+                <div className="space-y-1 font-mono text-[10px] overflow-y-auto">
+                  {arenaTelemetry.detachedLogs.map((log, idx) => {
+                    const spec = MATERIAL_CATEGORY_SPECS[log.category];
+                    return (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between bg-slate-900 px-2 py-1 rounded border border-slate-800 gap-1"
+                      >
+                        <span
+                          className={`truncate ${
+                            log.side === 'enemy' ? 'text-emerald-300' : 'text-red-300'
+                          }`}
+                        >
+                          [{log.side === 'enemy' ? '적' : '아군'}] {log.partName}
+                        </span>
+                        <span className={`text-[8px] px-1 py-0.5 rounded border shrink-0 ${spec.colorClass}`}>
+                          {spec.shortLabel}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* ==================== TAB 3: ONLINE 1v1 REAL-TIME PvP ==================== */}
+      {activeTab === 'pvp' && blueprint && (
+        <div className="flex-1 flex min-h-0">
+          {/* Case A: PvP Lobby (Not inside a room yet) */}
+          {!pvpRoomState && (
+            <div className="flex-1 overflow-y-auto p-6 bg-gradient-to-b from-slate-950 via-slate-950 to-indigo-950/30">
+              <div className="max-w-5xl mx-auto space-y-6">
+                <div className="flex items-center justify-between flex-wrap gap-3">
+                  <div>
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-violet-950/80 border border-violet-500/60 text-violet-300 text-[11px] font-bold mb-2">
+                      <Globe className="w-3.5 h-3.5" />
+                      실시간 1v1 온라인 멀티플레이어 (60Hz Host Physics + WebSocket)
+                    </div>
+                    <h2 className="text-2xl font-black text-white">
+                      내 커스텀 3D 배틀로봇으로 실시간 1v1 온라인 대전!
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-1">
+                      사진으로 직접 설계한 나만의 로봇을 들고 방을 만들거나, 친구의 방 코드(6자리)를 입력해 실시간 3D 물리 배틀을 펼치세요.
+                      <span className="text-cyan-300 ml-1">
+                        (브라우저 탭 2개를 열어 http://localhost:5173/ 에서 지금 바로 혼자서도 1v1 테스트 가능!)
+                      </span>
+                    </p>
+                  </div>
+                </div>
+
+                {pvpError && (
+                  <div className="bg-rose-950/80 border border-rose-500/80 rounded-xl p-3 text-xs text-rose-200 font-bold">
+                    ❌ {pvpError}
+                  </div>
+                )}
+                {pvpNotice && (
+                  <div className="bg-amber-950/70 border border-amber-500/70 rounded-xl p-3 text-xs text-amber-200 font-bold">
+                    ℹ️ {pvpNotice}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                  {/* Left: My Selected BattleBot Card */}
+                  <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-black text-cyan-400">내 출전 3D 로봇</span>
+                      <button
+                        onClick={() => setActiveTab('forge')}
+                        className="text-[11px] font-bold text-slate-300 hover:text-cyan-300 underline"
+                      >
+                        제작소에서 교체/업로드 →
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-3 bg-slate-950 p-3 rounded-xl border border-slate-800">
+                      {blueprint.sourceImageUrl ? (
+                        <img
+                          src={blueprint.sourceImageUrl}
+                          alt={blueprint.name}
+                          className="w-20 h-20 rounded-xl object-cover bg-white border border-slate-700 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-20 h-20 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center text-cyan-400 font-black text-xs shrink-0">
+                          3D CAD
+                        </div>
+                      )}
+                      <div className="min-w-0 space-y-1">
+                        <div className="text-base font-black text-white truncate">
+                          {blueprint.name}
+                        </div>
+                        <div className="text-[11px] text-amber-300 font-semibold truncate">
+                          {WEAPON_LABELS[blueprint.weaponType]}
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-400">
+                          {blueprint.partsList.length}파츠 · {blueprint.chassisWidth.toFixed(2)}×
+                          {blueprint.chassisLength.toFixed(2)}m · {blueprint.massKg}kg
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 pt-1">
+                      <label className="text-[11px] font-bold text-slate-300 block">
+                        파일럿 닉네임
+                      </label>
+                      <input
+                        type="text"
+                        value={pvpNickname}
+                        maxLength={20}
+                        onChange={(e) => setPvpNickname(e.target.value)}
+                        placeholder="닉네임 입력"
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-white focus:outline-none focus:border-violet-500"
+                      />
+                    </div>
+
+                    <button
+                      onClick={() => void handleCreateOnlineRoom()}
+                      className="w-full py-3 rounded-xl bg-gradient-to-r from-violet-600 via-purple-600 to-cyan-600 hover:from-violet-500 hover:to-cyan-500 text-white text-sm font-black flex items-center justify-center gap-2 shadow-xl transition"
+                    >
+                      <Swords className="w-4 h-4" />
+                      새 1v1 온라인 배틀 방 만들기 (방장)
+                    </button>
+                  </div>
+
+                  {/* Right: Join by Room Code + Live Open Rooms List */}
+                  <div className="lg:col-span-7 space-y-4">
+                    <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3">
+                      <div className="text-xs font-black text-amber-300">
+                        방 코드로 바로 입장 (게스트)
+                      </div>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={pvpJoinCode}
+                          maxLength={10}
+                          onChange={(e) => setPvpJoinCode(e.target.value.toUpperCase())}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') joinOnlineRoom(pvpJoinCode);
+                          }}
+                          placeholder="방 코드 6자리 입력 (예: K7M4P2)"
+                          className="flex-1 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm font-mono font-black tracking-widest uppercase text-cyan-300 placeholder-slate-600 focus:outline-none focus:border-cyan-500"
+                        />
+                        <button
+                          onClick={() => joinOnlineRoom(pvpJoinCode)}
+                          className="px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-black shadow transition"
+                        >
+                          입장하기
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-black text-emerald-400 flex items-center gap-1.5">
+                          <Users className="w-4 h-4" />
+                          현재 열린 온라인 대기방 ({pvpOpenRooms.length})
+                        </span>
+                        <button
+                          onClick={() => void listBattleRooms().then(setPvpOpenRooms)}
+                          className="flex items-center gap-1 text-[11px] font-bold text-slate-400 hover:text-white"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          새로고침
+                        </button>
+                      </div>
+
+                      {pvpOpenRooms.length === 0 ? (
+                        <div className="py-8 text-center text-xs text-slate-500 bg-slate-950/60 rounded-xl border border-dashed border-slate-800">
+                          현재 열려 있는 대기방이 없습니다. 왼쪽에서 새 방을 만들어 보세요!
+                        </div>
+                      ) : (
+                        <div className="space-y-2 max-h-64 overflow-y-auto">
+                          {pvpOpenRooms.map((rm) => (
+                            <div
+                              key={rm.roomCode}
+                              className="flex items-center justify-between bg-slate-950 px-3 py-2.5 rounded-xl border border-slate-800 hover:border-violet-500/60 transition"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono font-black text-sm text-violet-300">
+                                    {rm.roomCode}
+                                  </span>
+                                  <span className="text-xs font-bold text-white truncate">
+                                    {rm.hostName} · {rm.hostRobotName}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-400 mt-0.5">
+                                  {rm.hasGuest
+                                    ? rm.phase === 'playing'
+                                      ? '⚔️ 경기 진행 중 (2/2)'
+                                      : '매칭 완료 (2/2)'
+                                    : '🟢 도전자 대기 중 (1/2)'}
+                                </div>
+                              </div>
+                              <button
+                                disabled={rm.hasGuest}
+                                onClick={() => joinOnlineRoom(rm.roomCode)}
+                                className="px-3 py-1.5 rounded-lg text-xs font-black bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white transition shrink-0"
+                              >
+                                {rm.hasGuest ? '가득 참' : '도전장 입장'}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Case B: Inside Room Waiting Lobby (Host vs Guest Ready Screen) */}
+          {pvpRoomState && pvpRoomState.phase === 'lobby' && (
+            <div className="flex-1 overflow-y-auto p-6 bg-gradient-to-b from-slate-950 via-slate-950 to-violet-950/30">
+              <div className="max-w-4xl mx-auto space-y-5">
+                <div className="bg-slate-900 border border-violet-500/60 rounded-2xl p-4 flex items-center justify-between flex-wrap gap-3 shadow-2xl">
+                  <div>
+                    <div className="text-[11px] font-bold text-violet-300">
+                      친구에게 아래 방 코드를 공유하세요! (또는 새 탭에서 같은 코드로 입장)
+                    </div>
+                    <div className="flex items-center gap-3 mt-1">
+                      <span className="text-3xl font-mono font-black tracking-widest text-white">
+                        {pvpRoomState.roomCode}
+                      </span>
+                      <button
+                        onClick={() => void handleCopyRoomCode(pvpRoomState.roomCode)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
+                          pvpCodeCopied
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-800 hover:bg-violet-700 text-violet-200 border border-violet-500/50'
+                        }`}
+                      >
+                        {pvpCodeCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        {pvpCodeCopied ? '복사 완료!' : '방 코드 복사'}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-xs font-bold text-cyan-300">
+                      내 역할: {pvpRole === 'host' ? '👑 방장 (HOST)' : '⚔️ 도전자 (GUEST)'}
+                    </div>
+                    <div className="text-[11px] text-slate-400 font-mono">
+                      네트워크 지연: {pvpPingMs !== null ? `${pvpPingMs} ms` : '측정 중...'}
+                    </div>
+                  </div>
+                </div>
+
+                {pvpError && (
+                  <div className="bg-rose-950/80 border border-rose-500/80 rounded-xl p-3 text-xs text-rose-200 font-bold">
+                    ❌ {pvpError}
+                  </div>
+                )}
+                {pvpNotice && (
+                  <div className="bg-amber-950/70 border border-amber-500/70 rounded-xl p-3 text-xs text-amber-200 font-bold">
+                    ℹ️ {pvpNotice}
+                  </div>
+                )}
+
+                {/* P1 (Host) vs P2 (Guest) Matchup Cards */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* P1 Host */}
+                  <div className="bg-slate-900 border-2 border-cyan-500/60 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-black text-cyan-400">
+                        P1 · 방장 (HOST)
+                      </span>
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-950 border border-emerald-500/60 text-emerald-300">
+                        ✅ 준비 완료
+                      </span>
+                    </div>
+                    <div className="text-lg font-black text-white">
+                      {pvpRoomState.host?.name ?? '대기 중'}
+                    </div>
+                    {pvpRoomState.host?.blueprint && (
+                      <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-1">
+                        <div className="text-sm font-black text-cyan-300">
+                          🤖 {pvpRoomState.host.blueprint.name}
+                        </div>
+                        <div className="text-[11px] text-amber-300">
+                          {WEAPON_LABELS[pvpRoomState.host.blueprint.weaponType]}
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-400">
+                          {pvpRoomState.host.blueprint.partsList.length}파츠 ·{' '}
+                          {pvpRoomState.host.blueprint.chassisWidth.toFixed(2)}×
+                          {pvpRoomState.host.blueprint.chassisLength.toFixed(2)}m
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* P2 Guest */}
+                  <div
+                    className={`bg-slate-900 border-2 rounded-2xl p-4 space-y-3 ${
+                      pvpRoomState.guest
+                        ? 'border-rose-500/60'
+                        : 'border-dashed border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-black text-rose-400">
+                        P2 · 도전자 (GUEST)
+                      </span>
+                      {pvpRoomState.guest ? (
+                        <span
+                          className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${
+                            pvpRoomState.guest.ready
+                              ? 'bg-emerald-950 border-emerald-500/60 text-emerald-300'
+                              : 'bg-amber-950 border-amber-500/60 text-amber-300'
+                          }`}
+                        >
+                          {pvpRoomState.guest.ready ? '✅ 준비 완료' : '⏳ 준비 대기 중'}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-bold text-slate-500">빈 자리</span>
+                      )}
+                    </div>
+
+                    {pvpRoomState.guest ? (
+                      <>
+                        <div className="text-lg font-black text-white">
+                          {pvpRoomState.guest.name}
+                        </div>
+                        {pvpRoomState.guest.blueprint && (
+                          <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-1">
+                            <div className="text-sm font-black text-rose-300">
+                              🤖 {pvpRoomState.guest.blueprint.name}
+                            </div>
+                            <div className="text-[11px] text-amber-300">
+                              {WEAPON_LABELS[pvpRoomState.guest.blueprint.weaponType]}
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-400">
+                              {pvpRoomState.guest.blueprint.partsList.length}파츠 ·{' '}
+                              {pvpRoomState.guest.blueprint.chassisWidth.toFixed(2)}×
+                              {pvpRoomState.guest.blueprint.chassisLength.toFixed(2)}m
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="py-6 text-center text-xs text-slate-400 space-y-1">
+                        <div className="animate-pulse font-bold text-slate-300">
+                          상대 플레이어 입장을 기다리는 중...
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          방 코드 <strong className="text-violet-300">{pvpRoomState.roomCode}</strong> 로 입장하면 양쪽의 커스텀 3D 로봇이 자동 동기화됩니다!
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Action Bar */}
+                <div className="flex items-center justify-center gap-3 pt-2">
+                  {pvpRole === 'host' ? (
+                    <button
+                      disabled={!pvpRoomState.guest}
+                      onClick={() => roomClientRef.current?.startMatch()}
+                      className="px-8 py-3.5 rounded-2xl bg-gradient-to-r from-red-600 via-orange-500 to-amber-500 hover:from-red-500 hover:to-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-white text-base font-black flex items-center gap-2 shadow-2xl transition"
+                    >
+                      <Swords className="w-5 h-5" />
+                      {pvpRoomState.guest
+                        ? '1v1 실시간 온라인 배틀 시작!'
+                        : '상대방이 입장하면 시작할 수 있습니다'}
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() =>
+                        roomClientRef.current?.setReady(!(pvpRoomState.guest?.ready ?? false))
+                      }
+                      className={`px-8 py-3.5 rounded-2xl text-base font-black flex items-center gap-2 shadow-2xl transition ${
+                        pvpRoomState.guest?.ready
+                          ? 'bg-slate-800 border border-slate-600 text-slate-200 hover:bg-slate-700'
+                          : 'bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-5 h-5" />
+                      {pvpRoomState.guest?.ready
+                        ? '준비 완료됨 (방장의 시작 대기 중 · 클릭 시 취소)'
+                        : '경기 준비 완료!'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Case C: LIVE 1v1 ONLINE 3D PHYSICS ARENA! */}
+          {pvpRoomState && pvpRoomState.phase === 'playing' && pvpRole && pvpLockedMatch && (
+            (() => {
+              const myBp = pvpLockedMatch.myBp;
+              const oppBp = pvpLockedMatch.oppBp;
+              const oppLabel = pvpLockedMatch.oppName;
+              const myName = pvpLockedMatch.myName;
+
+              return (
+                <>
+                  <main className="flex-1 relative min-w-0">
+                    <BattleArenaViewport
+                      blueprint={myBp}
+                      enemyBlueprint={oppBp}
+                      resetCounter={pvpMatchKey}
+                      showContacts={arenaShowContacts}
+                      virtualKeysRef={virtualKeysRef}
+                      weaponTriggerCounter={weaponTriggerCounter}
+                      onTelemetry={setPvpTelemetry}
+                      multiplayerMode={pvpRole}
+                      roomClient={roomClientRef.current}
+                      matchId={pvpLockedMatch.matchId}
+                      remotePlayerName={oppLabel}
+                    />
+
+                    {/* Top Online PvP Battle HUD */}
+                    <div className="absolute top-3 left-4 right-4 pointer-events-none flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-4 bg-slate-950/90 border border-violet-700/60 px-4 py-2.5 rounded-xl backdrop-blur shadow-2xl">
+                        {/* My Robot */}
+                        <div className="flex-1">
+                          <div className="flex justify-between items-center text-xs font-black mb-1">
+                            <span className="text-cyan-400 flex items-center gap-1.5">
+                              {myName} · {myBp.name}
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-emerald-300">
+                                휠 {(pvpTelemetry.playerDamage?.wheelsIntact.filter(Boolean).length ?? 4)}/4
+                              </span>
+                            </span>
+                            <span className="font-mono text-slate-300 text-[11px]">
+                              잔존 {Math.max(0, 100 - (pvpTelemetry.playerDamage?.destructionPct ?? 0)).toFixed(0)}%
+                            </span>
+                          </div>
+                          <div className="w-full h-3 bg-slate-900 rounded-full overflow-hidden border border-slate-700">
+                            <div
+                              className={`h-full transition-all duration-150 ${
+                                pvpTelemetry.playerImmob?.immobilized
+                                  ? 'bg-gradient-to-r from-red-600 to-amber-500 animate-pulse'
+                                  : 'bg-gradient-to-r from-cyan-500 to-emerald-400'
+                              }`}
+                              style={{
+                                width: `${Math.max(
+                                  0,
+                                  100 - (pvpTelemetry.playerDamage?.destructionPct ?? 0)
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="text-center px-2">
+                          <div className="text-xs font-black text-violet-300">LIVE 1v1</div>
+                          <div className="text-[9px] font-mono text-emerald-300 font-bold">
+                            {pvpPingMs !== null ? `${pvpPingMs}ms` : 'SYNC'}
+                          </div>
+                        </div>
+
+                        {/* Opponent Robot */}
+                        <div className="flex-1">
+                          <div className="flex justify-between items-center text-xs font-black mb-1">
+                            <span className="font-mono text-slate-300 text-[11px]">
+                              잔존 {Math.max(0, 100 - (pvpTelemetry.enemyDamage?.destructionPct ?? 0)).toFixed(0)}%
+                            </span>
+                            <span className="text-rose-400 flex items-center gap-1.5">
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300">
+                                휠 {(pvpTelemetry.enemyDamage?.wheelsIntact.filter(Boolean).length ?? 4)}/4
+                              </span>
+                              {oppLabel} · {oppBp.name}
+                            </span>
+                          </div>
+                          <div className="w-full h-3 bg-slate-900 rounded-full overflow-hidden border border-slate-700">
+                            <div
+                              className={`h-full transition-all duration-150 ml-auto ${
+                                pvpTelemetry.enemyImmob?.immobilized
+                                  ? 'bg-gradient-to-r from-amber-500 to-yellow-300 animate-pulse'
+                                  : 'bg-gradient-to-r from-red-600 to-orange-500'
+                              }`}
+                              style={{
+                                width: `${Math.max(
+                                  0,
+                                  100 - (pvpTelemetry.enemyDamage?.destructionPct ?? 0)
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {pvpTelemetry.winner === 'none' && pvpTelemetry.enemyImmob?.immobilized && (
+                        <div className="mx-auto px-5 py-1.5 rounded-full bg-emerald-950/90 border border-emerald-400 text-emerald-200 text-xs font-black font-mono shadow-xl backdrop-blur">
+                          ⏱️ 상대 이동 불가 ({pvpTelemetry.enemyImmob.reasonLabel}) · K.O. 카운트다운{' '}
+                          {pvpTelemetry.enemyImmob.countdownRemainingSec.toFixed(1)}초!
+                        </div>
+                      )}
+                      {pvpTelemetry.winner === 'none' && pvpTelemetry.playerImmob?.immobilized && (
+                        <div className="mx-auto px-5 py-1.5 rounded-full bg-red-950/90 border border-red-400 text-red-200 text-xs font-black font-mono shadow-xl backdrop-blur animate-pulse">
+                          ⚠️ 내 로봇 이동 불가 ({pvpTelemetry.playerImmob.reasonLabel}) · K.O.까지{' '}
+                          {pvpTelemetry.playerImmob.countdownRemainingSec.toFixed(1)}초!
+                        </div>
+                      )}
+
+                      {pvpTelemetry.winner !== 'none' && (
+                        <div className="mx-auto pointer-events-auto flex items-center gap-3 px-5 py-2 rounded-full bg-amber-500/25 border border-amber-400 text-amber-200 text-sm font-black shadow-xl backdrop-blur">
+                          <Trophy className="w-4 h-4" />
+                          <span>
+                            {pvpTelemetry.winner === 'player'
+                              ? `ONLINE PvP VICTORY! ${myBp.name} 승리! (${pvpTelemetry.koReason})`
+                              : `ONLINE PvP DEFEAT! ${oppLabel} 승리! (${pvpTelemetry.koReason})`}
+                          </span>
+                          <button
+                            onClick={() => roomClientRef.current?.requestRematch()}
+                            className="px-3 py-1 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition"
+                          >
+                            🔄 바로 재경기
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Touch / Mouse Controls */}
+                    <div className="absolute bottom-3 left-3 flex items-center gap-1.5 bg-slate-950/90 border border-slate-700 px-3 py-2 rounded-xl backdrop-blur shadow-xl">
+                      {[
+                        { k: 'w', label: 'W 전진' },
+                        { k: 's', label: 'S 후진' },
+                        { k: 'a', label: 'A 좌회전' },
+                        { k: 'd', label: 'D 우회전' },
+                      ].map((btn) => (
+                        <button
+                          key={btn.k}
+                          onMouseDown={() => virtualKeysRef.current.add(btn.k)}
+                          onMouseUp={() => virtualKeysRef.current.delete(btn.k)}
+                          onMouseLeave={() => virtualKeysRef.current.delete(btn.k)}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold border transition select-none ${
+                            pvpTelemetry.activeKeys.includes(btn.k)
+                              ? 'bg-cyan-500 border-cyan-300 text-slate-950 scale-105'
+                              : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                          }`}
+                        >
+                          {btn.label}
+                        </button>
+                      ))}
+                      <button
+                        onMouseDown={() => {
+                          virtualKeysRef.current.add(' ');
+                          setWeaponTriggerCounter((c) => c + 1);
+                        }}
+                        onMouseUp={() => virtualKeysRef.current.delete(' ')}
+                        onMouseLeave={() => virtualKeysRef.current.delete(' ')}
+                        className="px-3 py-1.5 rounded-lg text-xs font-mono font-black bg-red-600 hover:bg-red-500 active:scale-95 text-white border border-red-400 shadow"
+                      >
+                        SPACE 무기작동!
+                      </button>
+                    </div>
+                  </main>
+
+                  {/* Right Sidebar: Online Match Telemetry & Detached Parts Feed */}
+                  <aside className="w-80 bg-slate-900 border-l border-slate-800 p-3 flex flex-col gap-3 shrink-0 overflow-y-auto">
+                    <div className="bg-violet-950/40 border border-violet-700/60 p-2.5 rounded-xl space-y-1">
+                      <div className="flex items-center justify-between text-xs font-black text-violet-300">
+                        <span>🌐 실시간 1v1 온라인 대전</span>
+                        <span className="font-mono text-[10px] text-emerald-300">
+                          {pvpRole === 'host' ? 'HOST 60Hz' : 'GUEST SYNC'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-300 font-mono">
+                        방 코드: <strong>{pvpRoomState.roomCode}</strong> · 매치 #{pvpRoomState.matchId}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+                      <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
+                        <div className="text-[10px] text-slate-500">내 주행 속도</div>
+                        <div className="text-base font-bold text-sky-300">
+                          {pvpTelemetry.playerSpeed.toFixed(1)} m/s
+                        </div>
+                      </div>
+                      <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
+                        <div className="text-[10px] text-slate-500">내 무기 회전수</div>
+                        <div className="text-base font-bold text-red-400">
+                          {pvpTelemetry.weaponRpm.toFixed(0)} RPM
+                        </div>
+                      </div>
+                    </div>
+
+                    {pvpTelemetry.enemyDamage && (
+                      <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 space-y-1.5">
+                        <div className="text-[11px] font-bold text-rose-400 flex justify-between">
+                          <span>상대 부위별 내구도 ({oppLabel})</span>
+                          <span className="font-mono text-amber-300">
+                            {pvpTelemetry.enemyDamage.detachedParts}/{pvpTelemetry.enemyDamage.totalParts} 이탈
+                          </span>
+                        </div>
+                        {(Object.keys(MATERIAL_CATEGORY_SPECS) as StructuralCategory[]).map((cat) => {
+                          const spec = MATERIAL_CATEGORY_SPECS[cat];
+                          const st = pvpTelemetry.enemyDamage!.byCategory[cat];
+                          return (
+                            <div key={cat} className="space-y-0.5">
+                              <div className="flex justify-between text-[10px] font-mono">
+                                <span className="text-slate-300">{spec.label}</span>
+                                <span className="text-slate-400">
+                                  {st.intact}/{st.total} ({st.hpPct}%)
+                                </span>
+                              </div>
+                              <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full ${spec.barColor} transition-all duration-150`}
+                                  style={{ width: `${st.hpPct}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="flex-1 bg-slate-950 p-2.5 rounded-xl border border-slate-800 flex flex-col min-h-[140px]">
+                      <div className="text-[11px] font-bold text-amber-400 flex items-center gap-1.5 mb-2">
+                        <Flame className="w-3.5 h-3.5" />
+                        실시간 PvP 파츠 파손 로그
+                      </div>
+                      {pvpTelemetry.detachedLogs.length === 0 ? (
+                        <div className="text-[11px] text-slate-500 text-center my-auto">
+                          WASD로 돌진하고 SPACE로 무기를 작동시켜 상대 로봇의 파츠와 바퀴를 날려버리세요!
+                        </div>
+                      ) : (
+                        <div className="space-y-1 font-mono text-[10px] overflow-y-auto">
+                          {pvpTelemetry.detachedLogs.map((log, idx) => {
+                            const spec = MATERIAL_CATEGORY_SPECS[log.category];
+                            return (
+                              <div
+                                key={idx}
+                                className="flex items-center justify-between bg-slate-900 px-2 py-1 rounded border border-slate-800 gap-1"
+                              >
+                                <span
+                                  className={`truncate ${
+                                    log.side === 'enemy' ? 'text-emerald-300' : 'text-red-300'
+                                  }`}
+                                >
+                                  [{log.side === 'enemy' ? '상대' : '내 로봇'}] {log.partName}
+                                </span>
+                                <span
+                                  className={`text-[8px] px-1 py-0.5 rounded border shrink-0 ${spec.colorClass}`}
+                                >
+                                  {spec.shortLabel}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </aside>
+                </>
+              );
+            })()
+          )}
+        </div>
+      )}
+
+      {/* ==================== TAB 4: PURE 3D PHYSICS ENGINE TESTBED ==================== */}
+      {activeTab === 'testbed' && (
+        <div className="flex-1 flex min-h-0">
+          <aside className="w-80 bg-slate-900 border-r border-slate-800 flex flex-col h-full shrink-0">
+            <div className="p-3 border-b border-slate-800 flex items-center justify-between">
+              <h2 className="text-xs font-black text-emerald-400 flex items-center gap-1.5">
+                <Cpu className="w-4 h-4" />
+                물리엔진 단위 검증 시나리오
+              </h2>
+              <button
+                onClick={() => setTestResetCounter((c) => c + 1)}
+                className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-400"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+              {SCENARIOS.map((sc) => (
+                <button
+                  key={sc.id}
+                  onClick={() => {
+                    setScenarioId(sc.id);
+                    setTestResetCounter((c) => c + 1);
+                  }}
+                  className={`w-full text-left p-2.5 rounded-lg border transition ${
+                    sc.id === scenarioId
+                      ? 'bg-emerald-950/60 border-emerald-500'
+                      : 'bg-slate-800/70 border-slate-700/60 hover:bg-slate-800'
+                  }`}
+                >
+                  <div className="text-xs font-bold text-slate-100">{sc.title}</div>
+                  <div className="text-[10px] font-mono text-emerald-400 mt-0.5">{sc.subtitle}</div>
+                </button>
+              ))}
+            </div>
+
+            <div className="p-3 border-t border-slate-800 bg-slate-950/80 space-y-2.5">
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setDebug((d) => ({ ...d, paused: !d.paused }))}
+                  className="flex-1 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 text-xs font-bold flex items-center justify-center gap-1"
+                >
+                  {debug.paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                  {debug.paused ? '재생' : '일시정지'}
+                </button>
+                <button
+                  onClick={() => {
+                    setDebug((d) => ({ ...d, paused: true }));
+                    setStepOnceCounter((c) => c + 1);
+                  }}
+                  className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs font-bold flex items-center gap-1"
+                >
+                  <SkipForward className="w-3.5 h-3.5 text-cyan-400" />
+                  1스텝
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1">
+                <button
+                  onClick={() => setDebug((d) => ({ ...d, showContacts: !d.showContacts }))}
+                  className={`py-1 rounded text-[11px] font-semibold border ${
+                    debug.showContacts
+                      ? 'bg-emerald-950 border-emerald-500 text-emerald-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  접촉점
+                </button>
+                <button
+                  onClick={() => setDebug((d) => ({ ...d, showVelocity: !d.showVelocity }))}
+                  className={`py-1 rounded text-[11px] font-semibold border ${
+                    debug.showVelocity
+                      ? 'bg-sky-950 border-sky-500 text-sky-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  속도벡터
+                </button>
+                <button
+                  onClick={() => setDebug((d) => ({ ...d, showWireframe: !d.showWireframe }))}
+                  className={`py-1 rounded text-[11px] font-semibold border ${
+                    debug.showWireframe
+                      ? 'bg-amber-950 border-amber-500 text-amber-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  와이어
+                </button>
+              </div>
+
+              <div className="text-[11px] text-slate-300 flex items-center justify-between">
+                <span className="flex items-center gap-1">
+                  <Sliders className="w-3 h-3 text-cyan-400" /> 타임스케일
+                </span>
+                <div className="flex gap-1">
+                  {[0.1, 0.25, 0.5, 1.0].map((ts) => (
+                    <button
+                      key={ts}
+                      onClick={() => setDebug((d) => ({ ...d, timeScale: ts }))}
+                      className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
+                        debug.timeScale === ts ? 'bg-cyan-600 text-white' : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {ts}x
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </aside>
+
+          <main className="flex-1 relative min-w-0">
+            <PhysicsViewport
+              scenarioId={scenarioId}
+              resetCounter={testResetCounter}
+              stepOnceCounter={stepOnceCounter}
+              debug={debug}
+              onTelemetry={setTestTelemetry}
+            />
+            <div className="absolute top-3 left-3 pointer-events-none bg-slate-950/85 border border-slate-700 px-3 py-1.5 rounded-lg text-xs">
+              <strong className="text-emerald-300">{currentScenario.title}</strong> ·{' '}
+              <span className="text-slate-300">{currentScenario.controlsHint}</span>
+            </div>
+          </main>
+
+          <aside className="w-72 bg-slate-900 border-l border-slate-800 p-3 space-y-2 text-xs font-mono shrink-0">
+            <div className="font-sans font-bold text-emerald-400 flex items-center gap-1.5 pb-1 border-b border-slate-800">
+              <Activity className="w-4 h-4" /> 엔진 텔레메트리
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Step Time:</span>
+              <span className="text-emerald-300">{testTelemetry.stats.stepTimeMs.toFixed(2)} ms</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Contacts:</span>
+              <span>{testTelemetry.stats.contactPointCount} pts</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Total KE:</span>
+              <span className="text-cyan-300">{testTelemetry.stats.totalKineticEnergy.toFixed(0)} J</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Gyro Roll:</span>
+              <span className="text-amber-300">{testTelemetry.playerRollDeg.toFixed(1)}°</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Weapon RPM:</span>
+              <span className="text-red-400">{testTelemetry.weaponRpm.toFixed(0)} RPM</span>
+            </div>
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;
