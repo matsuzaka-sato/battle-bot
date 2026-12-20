@@ -1844,12 +1844,12 @@ export function spawnCADBlueprintArena(
     if (bp.weaponType === 'pneumatic-flipper') {
       if (actuatorTimer > 0) {
         actuatorTimer -= dt;
-        // Real high-pressure pneumatic ram torque: crisp 64° flip, launches enemy 2.5~4.5m via pure 3D SAT!
-        playerWeaponJoint.motorSpeed = 12.5;
-        playerWeaponJoint.maxMotorTorque = 1400;
+        // High-pressure pneumatic ram torque: explosive launch!
+        playerWeaponJoint.motorSpeed = 20.5;
+        playerWeaponJoint.maxMotorTorque = 2800;
       } else {
-        playerWeaponJoint.motorSpeed = -5.5; // Smooth hydraulic retract back to 0°
-        playerWeaponJoint.maxMotorTorque = 220;
+        playerWeaponJoint.motorSpeed = -6.0; // Smooth hydraulic retract back to 0°
+        playerWeaponJoint.maxMotorTorque = 260;
       }
     } else if (bp.weaponType === 'lifter-arm') {
       if (actuatorTimer > 0) {
@@ -1906,11 +1906,11 @@ export function spawnCADBlueprintArena(
     } else if (bp.weaponType === 'overhead-hammer') {
       if (actuatorTimer > 0) {
         actuatorTimer -= dt;
-        playerWeaponJoint.motorSpeed = -14; // Real high-torque downward hammer smash!
-        playerWeaponJoint.maxMotorTorque = 1400;
+        playerWeaponJoint.motorSpeed = -21; // Heavy high-torque downward hammer smash!
+        playerWeaponJoint.maxMotorTorque = 2600;
       } else {
-        playerWeaponJoint.motorSpeed = 5; // Cock back up
-        playerWeaponJoint.maxMotorTorque = 220;
+        playerWeaponJoint.motorSpeed = 5.5; // Cock back up
+        playerWeaponJoint.maxMotorTorque = 260;
       }
     }
 
@@ -1924,11 +1924,11 @@ export function spawnCADBlueprintArena(
         if (eType === 'pneumatic-flipper') {
           if (enemyActuatorTimer > 0) {
             enemyActuatorTimer -= dt;
-            enemyWeaponJoint.motorSpeed = 12.5;
-            enemyWeaponJoint.maxMotorTorque = 1400;
+            enemyWeaponJoint.motorSpeed = 20.5;
+            enemyWeaponJoint.maxMotorTorque = 2800;
           } else {
-            enemyWeaponJoint.motorSpeed = -5.5;
-            enemyWeaponJoint.maxMotorTorque = 220;
+            enemyWeaponJoint.motorSpeed = -6.0;
+            enemyWeaponJoint.maxMotorTorque = 260;
           }
         } else if (eType === 'lifter-arm') {
           if (enemyActuatorTimer > 0) {
@@ -1983,11 +1983,11 @@ export function spawnCADBlueprintArena(
         } else if (eType === 'overhead-hammer') {
           if (enemyActuatorTimer > 0) {
             enemyActuatorTimer -= dt;
-            enemyWeaponJoint.motorSpeed = -14;
-            enemyWeaponJoint.maxMotorTorque = 1400;
+            enemyWeaponJoint.motorSpeed = -21;
+            enemyWeaponJoint.maxMotorTorque = 2600;
           } else {
-            enemyWeaponJoint.motorSpeed = 5;
-            enemyWeaponJoint.maxMotorTorque = 220;
+            enemyWeaponJoint.motorSpeed = 5.5;
+            enemyWeaponJoint.maxMotorTorque = 260;
           }
         }
 
