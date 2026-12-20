@@ -12,16 +12,19 @@ import {
   Globe,
   ImagePlus,
   Layers,
+  Loader2,
   LogOut,
   Palette,
   Pause,
   Play,
   RefreshCw,
   RotateCcw,
+  Save,
   SkipForward,
   Sliders,
   Sparkles,
   Swords,
+  Trash2,
   Trophy,
   Users,
   Wifi,
@@ -52,6 +55,7 @@ import {
   LocalVisionHealth,
 } from './cad/localVisionClient';
 import {
+  ChatMessage,
   createBattleRoom,
   listBattleRooms,
   MultiplayerRoomClient,
@@ -59,6 +63,13 @@ import {
   RoomRole,
   RoomStatePayload,
 } from './multiplayer/roomClient';
+import {
+  GarageRobotEntry,
+  loadGarageRobots,
+  removeRobotFromGarage,
+  saveRobotToGarage,
+} from './cad/garageStorage';
+import { RoomChatPanel } from './components/RoomChatPanel';
 import { BlueprintDiagram2D } from './components/BlueprintDiagram2D';
 import { CADForgePreview3D, ForgeStep } from './components/CADForgePreview3D';
 import {
@@ -118,11 +129,11 @@ const CHASSIS_STYLE_LABELS: Record<CADChassisStyle, string> = {
 };
 
 const FORGE_STEPS: { step: ForgeStep; label: string; desc: string }[] = [
-  { step: 1, label: '1. 설계도 구성', desc: '50+ 도형 분해 및 2D 청사진' },
-  { step: 2, label: '2. 도형 3D 구현', desc: '설계 도형 정밀 3D 조립(클레이)' },
-  { step: 3, label: '3. 접지·각도 검증', desc: '4바퀴 y=0 밀착 & 수평 자동체크' },
-  { step: 4, label: '4. 무기 작동 테스트', desc: '분리 무기 & 피스톤·휠 시운전' },
-  { step: 5, label: '5. 질감·포인트 도장', desc: '사진 분석 PBR 질감·색상 완성' },
+  { step: 1, label: '1. 설계도 보기', desc: '부품 분해도 및 2D 도면' },
+  { step: 2, label: '2. 3D 조립', desc: '차체·장갑 3D 형태 확인' },
+  { step: 3, label: '3. 수평 점검', desc: '바퀴 접지 및 균형 확인' },
+  { step: 4, label: '4. 무기 시운전', desc: '무기 작동 및 구동 테스트' },
+  { step: 5, label: '5. 도색 완성', desc: '색상·질감 마무리 완료' },
 ];
 
 const INITIAL_ARENA_TELEMETRY: ArenaBattleTelemetry = {
@@ -261,7 +272,11 @@ export function App() {
   const [alignmentReport, setAlignmentReport] = useState<GroundAlignmentReport | null>(null);
   const [uploadHintText, setUploadHintText] = useState('');
   const [uploadAnalyzing, setUploadAnalyzing] = useState(false);
+  const [uploadPreviewUrl, setUploadPreviewUrl] = useState<string | null>(null);
+  const [uploadElapsedSec, setUploadElapsedSec] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [garageRobots, setGarageRobots] = useState<GarageRobotEntry[]>(() => loadGarageRobots());
+  const [garageSavedToast, setGarageSavedToast] = useState(false);
   const [isDraggingPhoto, setIsDraggingPhoto] = useState(false);
   const [showPromptHelper, setShowPromptHelper] = useState(false);
   const [promptLang, setPromptLang] = useState<'en' | 'ko'>('en');
@@ -273,6 +288,19 @@ export function App() {
     configured: false,
     visionReady: false,
   });
+
+  // Live elapsed timer while building a custom 3D robot from photo
+  useEffect(() => {
+    if (!uploadAnalyzing) {
+      setUploadElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const id = window.setInterval(() => {
+      setUploadElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [uploadAnalyzing]);
 
   useEffect(() => {
     let cancelled = false;
@@ -314,7 +342,9 @@ export function App() {
   );
   const [pvpJoinCode, setPvpJoinCode] = useState('');
   const [pvpRole, setPvpRole] = useState<RoomRole | null>(null);
+  const [pvpPlayerId, setPvpPlayerId] = useState('');
   const [pvpRoomState, setPvpRoomState] = useState<RoomStatePayload | null>(null);
+  const [pvpChatMessages, setPvpChatMessages] = useState<ChatMessage[]>([]);
   const [pvpOpenRooms, setPvpOpenRooms] = useState<OpenRoomSummary[]>([]);
   const [pvpPingMs, setPvpPingMs] = useState<number | null>(null);
   const [pvpError, setPvpError] = useState<string | null>(null);
@@ -363,6 +393,7 @@ export function App() {
     }
     setPvpError(null);
     setPvpNotice(null);
+    setPvpChatMessages([]);
     setPvpTelemetry(INITIAL_ARENA_TELEMETRY);
 
     roomClientRef.current?.disconnect();
@@ -370,13 +401,28 @@ export function App() {
     roomClientRef.current = client;
 
     client.setCallbacks({
-      onAssigned: (role, assignedCode, notice) => {
+      onAssigned: (role, assignedCode, assignedPlayerId, notice) => {
         setPvpRole(role);
+        setPvpPlayerId(assignedPlayerId);
         setPvpJoinCode(assignedCode);
         if (notice) setPvpNotice(notice);
       },
       onRoomState: (state) => {
         setPvpRoomState(state);
+        if (state.chatHistory && state.chatHistory.length > 0) {
+          setPvpChatMessages((prev) => (prev.length === 0 ? state.chatHistory : prev));
+        }
+        // Always double-check authoritative role from playerId so Host transfer & room join NEVER lose Host!
+        const myId = client.playerId;
+        if (myId) {
+          if (state.host?.playerId === myId) setPvpRole('host');
+          else if (state.guest?.playerId === myId) setPvpRole('guest');
+        }
+      },
+      onChatMessage: (message) => {
+        setPvpChatMessages((prev) =>
+          prev.some((m) => m.id === message.id) ? prev : [...prev.slice(-79), message]
+        );
       },
       onMatchStart: () => {
         setPvpTelemetry(INITIAL_ARENA_TELEMETRY);
@@ -398,6 +444,8 @@ export function App() {
       onClose: () => {
         setPvpRoomState(null);
         setPvpRole(null);
+        setPvpPlayerId('');
+        setPvpChatMessages([]);
         setPvpPingMs(null);
       },
     });
@@ -425,9 +473,59 @@ export function App() {
     roomClientRef.current = null;
     setPvpRoomState(null);
     setPvpRole(null);
+    setPvpPlayerId('');
+    setPvpChatMessages([]);
     setPvpPingMs(null);
     setPvpNotice(null);
     setPvpError(null);
+  };
+
+  const handleSaveCurrentToGarage = async () => {
+    if (!blueprint) return;
+    const updated = await saveRobotToGarage(blueprint);
+    setGarageRobots(updated);
+    setGarageSavedToast(true);
+    window.setTimeout(() => setGarageSavedToast(false), 1800);
+  };
+
+  const handleEquipGarageRobot = (entry: GarageRobotEntry) => {
+    setBlueprint(entry.blueprint);
+    setExplodedFactor(0);
+    if (pvpRoomState && pvpRoomState.phase === 'lobby' && roomClientRef.current) {
+      roomClientRef.current.updateBlueprint(entry.blueprint);
+    }
+  };
+
+  const handleChangeOnlineWeapon = (nextWeapon: CADWeaponType) => {
+    if (!blueprint) return;
+    const merged: Omit<RobotCADBlueprint, 'partsList'> = {
+      ...blueprint,
+      weaponType: nextWeapon,
+    };
+    const nextBp: RobotCADBlueprint = {
+      ...merged,
+      partsList: buildDetailedPartsList(merged),
+    };
+    setBlueprint(nextBp);
+    if (pvpRoomState && pvpRoomState.phase === 'lobby' && roomClientRef.current) {
+      roomClientRef.current.updateBlueprint(nextBp);
+    }
+  };
+
+  const handleChangeOnlineColor = (slot: 'primary' | 'accent', hex: string) => {
+    if (!blueprint) return;
+    const nextBp: RobotCADBlueprint = {
+      ...blueprint,
+      palette: {
+        ...blueprint.palette,
+        [slot]: hex,
+        ...(slot === 'accent' ? { rim: hex } : {}),
+      },
+    };
+    setBlueprint(nextBp);
+    if (pvpRoomState && pvpRoomState.phase === 'lobby' && roomClientRef.current) {
+      roomClientRef.current.updateBlueprint(nextBp);
+    }
   };
 
   // Freeze match blueprints per matchId so extra room_state broadcasts NEVER remount BattleArenaViewport mid-match!
@@ -569,6 +667,7 @@ export function App() {
   const processUploadedFile = async (file: File) => {
     setUploadAnalyzing(true);
     setUploadError(null);
+    setUploadElapsedSec(0);
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -576,8 +675,8 @@ export function App() {
         reader.onerror = reject;
         reader.readAsDataURL(file);
       });
+      setUploadPreviewUrl(dataUrl);
       const cleanName = file.name.replace(/\.[^.]+$/, '').toUpperCase() || 'CUSTOM BOT';
-      // Pure 2-Pass Large Vision AI Parametric CAD Pipeline (no preset fallback)
       const bp = await analyzePhotoToCADBlueprint(dataUrl, {
         name: cleanName,
         hintText: uploadHintText,
@@ -587,6 +686,9 @@ export function App() {
       setExplodedFactor(0);
       setForgeStep(5);
       setWeaponTestActive(true);
+      // Automatically save every custom photo robot into My Garage so it's ready in Online PvP!
+      const updatedGarage = await saveRobotToGarage(bp);
+      setGarageRobots(updatedGarage);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setUploadError(msg);
@@ -594,6 +696,7 @@ export function App() {
       setLocalVisionHealth(h);
     } finally {
       setUploadAnalyzing(false);
+      setUploadPreviewUrl(null);
     }
   };
 
@@ -626,13 +729,13 @@ export function App() {
   return (
     <div className="w-screen h-screen flex flex-col bg-slate-950 text-slate-100">
       {/* Top Bar */}
-      <header className="h-12 bg-slate-900 border-b border-slate-800 px-4 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-cyan-500 via-blue-600 to-rose-600 flex items-center justify-center font-black text-xs shadow">
-            CAD
+      <header className="h-12 bg-slate-900/95 border-b border-slate-800 px-4 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2.5">
+          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center font-black text-[11px] text-white shadow-sm">
+            BB
           </div>
-          <h1 className="text-sm font-black tracking-tight text-slate-100">
-            5단계 정밀 도형 CAD 배틀로봇 제작소 &amp; 리얼 3D 물리 아레나
+          <h1 className="text-sm font-bold tracking-tight text-slate-100">
+            배틀로봇 공방
           </h1>
         </div>
 
@@ -640,14 +743,14 @@ export function App() {
         <div className="flex bg-slate-950 p-1 rounded-lg border border-slate-800 gap-1">
           <button
             onClick={() => setActiveTab('forge')}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-bold transition ${
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition ${
               activeTab === 'forge'
-                ? 'bg-cyan-600 text-white shadow'
+                ? 'bg-sky-600 text-white shadow-sm'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
             <Wrench className="w-3.5 h-3.5" />
-            1. 5단계 도형 제작소
+            로봇 공방
           </button>
           <button
             onClick={() => {
@@ -657,51 +760,51 @@ export function App() {
               }
             }}
             disabled={!blueprint}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-bold transition ${
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition ${
               activeTab === 'arena'
-                ? 'bg-red-600 text-white shadow'
+                ? 'bg-rose-600 text-white shadow-sm'
                 : 'text-slate-400 hover:text-slate-200 disabled:opacity-40'
             }`}
           >
             <Swords className="w-3.5 h-3.5" />
-            2. AI 배틀 아레나
+            AI 연습전
           </button>
           <button
             onClick={() => setActiveTab('pvp')}
             disabled={!blueprint}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-bold transition ${
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition ${
               activeTab === 'pvp'
-                ? 'bg-violet-600 text-white shadow'
+                ? 'bg-indigo-600 text-white shadow-sm'
                 : 'text-slate-400 hover:text-slate-200 disabled:opacity-40'
             }`}
           >
             <Globe className="w-3.5 h-3.5" />
-            3. 온라인 1v1 PvP
+            온라인 대전
             {pvpRoomState && (
               <span className="ml-0.5 w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             )}
           </button>
           <button
             onClick={() => setActiveTab('testbed')}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-bold transition ${
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition ${
               activeTab === 'testbed'
-                ? 'bg-emerald-600 text-white shadow'
+                ? 'bg-emerald-600 text-white shadow-sm'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
             <Cpu className="w-3.5 h-3.5" />
-            4. 물리엔진 실험실
+            물리 연구실
           </button>
         </div>
 
         <div className="flex items-center gap-2">
           {activeTab === 'pvp' && pvpRoomState && (
             <>
-              <span className="px-2.5 py-1 rounded-lg bg-slate-800 border border-violet-500/60 text-xs font-mono font-bold text-violet-200">
-                방 [{pvpRoomState.roomCode}] · {pvpRole === 'host' ? '방장 HOST' : '게스트 GUEST'}
+              <span className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-xs font-mono font-semibold text-slate-200">
+                방 {pvpRoomState.roomCode} · {pvpRole === 'host' ? '방장' : '게스트'}
               </span>
               {pvpPingMs !== null && (
-                <span className="px-2 py-1 rounded-lg bg-emerald-950/70 border border-emerald-700/60 text-[11px] font-mono text-emerald-300 flex items-center gap-1">
+                <span className="px-2 py-1 rounded-lg bg-slate-800 border border-slate-700 text-[11px] font-mono text-emerald-300 flex items-center gap-1">
                   <Wifi className="w-3 h-3" />
                   {pvpPingMs}ms
                 </span>
@@ -725,10 +828,10 @@ export function App() {
               )}
               <button
                 onClick={handleLeaveOnlineRoom}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-950 hover:bg-rose-900 text-xs font-bold border border-rose-700 text-rose-200"
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-900/70 text-xs font-semibold border border-slate-700 text-rose-300 transition"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                나가기
+                방 나가기
               </button>
             </>
           )}
@@ -740,11 +843,11 @@ export function App() {
                   setEnemyPresetId(e.target.value);
                   setArenaResetKey((k) => k + 1);
                 }}
-                className="px-2 py-1 rounded-lg bg-slate-800 border border-slate-700 text-xs font-bold text-red-300"
+                className="px-2 py-1 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200"
               >
                 {PHOTO_PRESETS.map((p) => (
                   <option key={p.id} value={p.id}>
-                    상대 AI: {p.name}
+                    상대 로봇: {p.name}
                   </option>
                 ))}
               </select>
@@ -756,28 +859,38 @@ export function App() {
                     : 'bg-slate-800 border-slate-700 text-slate-300'
                 }`}
               >
-                접촉점 디버그
+                충돌점 보기
               </button>
               <button
                 onClick={() => setArenaResetKey((k) => k + 1)}
                 className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold border border-slate-700"
               >
                 <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
-                재경기
+                다시 시작
               </button>
             </>
           )}
           {activeTab === 'forge' && blueprint && (
-            <button
-              onClick={() => {
-                setArenaResetKey((k) => k + 1);
-                setActiveTab('arena');
-              }}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-red-600 to-orange-500 hover:from-red-500 hover:to-orange-400 text-white text-xs font-black shadow-lg transition"
-            >
-              <Swords className="w-3.5 h-3.5" />
-              완성 로봇으로 아레나 출전!
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => void handleSaveCurrentToGarage()}
+                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                  garageSavedToast
+                    ? 'bg-emerald-600 border-emerald-400 text-white'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                }`}
+              >
+                {garageSavedToast ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5 text-sky-400" />}
+                {garageSavedToast ? '차고지 저장됨' : '차고지에 저장'}
+              </button>
+              <button
+                onClick={() => setActiveTab('pvp')}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm transition"
+              >
+                <Globe className="w-3.5 h-3.5" />
+                온라인 대전하기
+              </button>
+            </div>
           )}
         </div>
       </header>
@@ -820,99 +933,169 @@ export function App() {
           </div>
 
           <div className="flex-1 flex min-h-0">
-            {/* Left Panel: Photo Selection + 50+ Geometric Parts BOM */}
+            {/* Left Panel: Photo Upload + My Garage + Built-in Robots */}
             <aside className="w-80 bg-slate-900 border-r border-slate-800 flex flex-col h-full shrink-0 overflow-y-auto p-3 space-y-3">
               <div className="space-y-2">
-                <h2 className="text-xs font-black text-cyan-400 flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4" />
-                  1단계: AI 이미지 분석 &amp; 정밀 CAD 설계도
-                </h2>
-
-                {/* Live Backend Large Vision AI (.env) Status Pill */}
-                <div
-                  className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold flex items-center justify-between ${
-                    localVisionHealth.configured
-                      ? 'bg-emerald-950/70 border-emerald-600/70 text-emerald-300'
-                      : localVisionHealth.reachable
-                      ? 'bg-amber-950/70 border-amber-600/70 text-amber-300'
-                      : 'bg-rose-950/70 border-rose-700/70 text-rose-300'
-                  }`}
-                >
-                  <span className="truncate">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                    <ImagePlus className="w-4 h-4 text-sky-400" />
+                    사진으로 내 로봇 만들기
+                  </h2>
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-[10px] font-medium px-2 py-0.5 rounded-full border ${
+                      localVisionHealth.configured
+                        ? 'bg-emerald-950/60 border-emerald-700/60 text-emerald-300'
+                        : localVisionHealth.reachable
+                        ? 'bg-amber-950/60 border-amber-700/60 text-amber-300'
+                        : 'bg-slate-950 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        localVisionHealth.configured
+                          ? 'bg-emerald-400'
+                          : localVisionHealth.reachable
+                          ? 'bg-amber-400'
+                          : 'bg-rose-400'
+                      }`}
+                    />
                     {localVisionHealth.configured
-                      ? `🧠 대형 비전 AI 활성 (${localVisionHealth.visionModel || localVisionHealth.provider})`
+                      ? '설계 서버 연결됨'
                       : localVisionHealth.reachable
-                      ? '⚠️ .env 파일에 대형 비전 AI 키 입력 필요'
-                      : '⚠️ AI 설계 서버(8000) 연결 대기 중'}
-                  </span>
-                  <span className="font-mono text-[9px] shrink-0 ml-1">
-                    {localVisionHealth.configured
-                      ? 'ZERO-PRESET'
-                      : localVisionHealth.reachable
-                      ? '.ENV'
-                      : 'OFFLINE'}
+                      ? '키 설정 필요'
+                      : '연결 확인 중'}
                   </span>
                 </div>
+
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  로봇 사진을 올리면 형태와 무기를 분석해 3D 로봇으로 조립해 드립니다. 완성된 로봇은 차고지에 자동 저장돼요.
+                </p>
 
                 <input
                   type="text"
                   value={uploadHintText}
                   onChange={(e) => setUploadHintText(e.target.value)}
-                  placeholder="(선택) 구조 보충 메모 (예: 해머쏘 팔이 위에서 내려찍음)"
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+                  disabled={uploadAnalyzing}
+                  placeholder="(선택) 특징 메모 · 예: 위에서 내려찍는 원형톱"
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500 disabled:opacity-50"
                 />
 
                 <label
                   onDragOver={(e) => {
                     e.preventDefault();
-                    setIsDraggingPhoto(true);
+                    if (!uploadAnalyzing) setIsDraggingPhoto(true);
                   }}
                   onDragLeave={() => setIsDraggingPhoto(false)}
                   onDrop={(e) => {
                     e.preventDefault();
                     setIsDraggingPhoto(false);
+                    if (uploadAnalyzing) return;
                     const file = e.dataTransfer.files?.[0];
                     if (file && file.type.startsWith('image/')) {
                       void processUploadedFile(file);
                     }
                   }}
-                  className={`cursor-pointer w-full py-2.5 px-3 rounded-xl text-white text-xs font-black flex items-center justify-center gap-2 shadow-lg transition border-2 border-dashed ${
-                    isDraggingPhoto
-                      ? 'bg-emerald-600 border-emerald-300 scale-[1.01]'
-                      : 'bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 border-cyan-400/50'
+                  className={`w-full py-2.5 px-3 rounded-xl text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm transition border ${
+                    uploadAnalyzing
+                      ? 'bg-slate-800 border-sky-500/60 cursor-wait text-sky-300'
+                      : isDraggingPhoto
+                      ? 'bg-emerald-600 border-emerald-300 cursor-pointer'
+                      : 'bg-sky-600 hover:bg-sky-500 border-sky-400/50 cursor-pointer'
                   }`}
                 >
-                  <ImagePlus className="w-4 h-4" />
-                  {uploadAnalyzing
-                    ? '대형 비전 AI 2-Pass 백지 도면 설계·3D 조립 중...'
-                    : '내 사진 업로드 / 드래그 → 백지 도면·3D 생성'}
+                  {uploadAnalyzing ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      로봇을 설계하고 조립하는 중... ({uploadElapsedSec}초)
+                    </>
+                  ) : (
+                    <>
+                      <ImagePlus className="w-4 h-4" />
+                      사진 선택하거나 여기로 끌어다 놓기
+                    </>
+                  )}
                   <input
                     type="file"
                     accept="image/*"
+                    disabled={uploadAnalyzing}
                     onChange={handleUploadPhoto}
                     className="hidden"
                   />
                 </label>
 
                 {uploadError && (
-                  <div className="bg-rose-950/80 border border-rose-500/80 rounded-xl p-2.5 text-[10px] text-rose-200 whitespace-pre-line leading-relaxed space-y-1">
-                    <div className="font-black text-rose-300">
-                      ❌ 대형 비전 AI 백지 설계 실행 불가 (기존 프리셋 대체 안 함)
-                    </div>
+                  <div className="bg-rose-950/70 border border-rose-600/70 rounded-xl p-2.5 text-[11px] text-rose-200 whitespace-pre-line leading-relaxed space-y-1">
+                    <div className="font-bold text-rose-300">사진을 불러오지 못했어요</div>
                     <div>{uploadError}</div>
                   </div>
                 )}
 
-                {/* AI Image Generation Prompt Builder & One-Click Copy */}
-                <div className="bg-slate-950/90 border border-slate-700/80 rounded-xl overflow-hidden">
+                {/* My Saved Custom Robots Garage */}
+                {garageRobots.length > 0 && (
+                  <div className="border-t border-slate-800 pt-2.5 space-y-1.5">
+                    <div className="text-[11px] font-bold text-sky-300 flex items-center justify-between">
+                      <span>내 차고지 ({garageRobots.length})</span>
+                      <span className="text-[10px] text-slate-400 font-normal">클릭해서 불러오기</span>
+                    </div>
+                    <div className="space-y-1 max-h-36 overflow-y-auto pr-0.5">
+                      {garageRobots.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className={`flex items-center justify-between gap-2 p-1.5 rounded-lg border transition ${
+                            blueprint?.id === entry.id
+                              ? 'bg-sky-950/60 border-sky-500'
+                              : 'bg-slate-950/80 border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleEquipGarageRobot(entry)}
+                            className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                          >
+                            {entry.blueprint.sourceImageUrl ? (
+                              <img
+                                src={entry.blueprint.sourceImageUrl}
+                                alt={entry.blueprint.name}
+                                className="w-9 h-9 rounded object-cover bg-white border border-slate-700 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-9 h-9 rounded bg-slate-800 border border-slate-700 flex items-center justify-center text-[9px] font-bold text-sky-300 shrink-0">
+                                3D
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-bold text-slate-100 truncate">
+                                {entry.blueprint.name}
+                              </div>
+                              <div className="text-[9px] text-slate-400 truncate">
+                                {entry.blueprint.partsList.length}파츠
+                              </div>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            title="차고지에서 삭제"
+                            onClick={() => setGarageRobots(removeRobotFromGarage(entry.id))}
+                            className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-slate-800 transition shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Friendly Image Prompt Helper */}
+                <div className="bg-slate-950/90 border border-slate-800 rounded-xl overflow-hidden">
                   <button
                     type="button"
                     onClick={() => setShowPromptHelper((v) => !v)}
-                    className="w-full px-2.5 py-2 flex items-center justify-between text-[11px] font-bold text-amber-300 hover:bg-slate-900 transition"
+                    className="w-full px-2.5 py-2 flex items-center justify-between text-[11px] font-semibold text-slate-300 hover:bg-slate-900 transition"
                   >
                     <span className="flex items-center gap-1.5">
-                      <Copy className="w-3.5 h-3.5 text-cyan-400" />
-                      AI 그림 생성 프롬프트 복사 (인식률 최적화)
+                      <Copy className="w-3.5 h-3.5 text-sky-400" />
+                      로봇 그림 추천 프롬프트 도우미
                     </span>
                     {showPromptHelper ? (
                       <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
@@ -1152,6 +1335,95 @@ export function App() {
                   onAlignmentReport={setAlignmentReport}
                   onSwatchesReady={setSwatches}
                 />
+              )}
+
+              {/* Unmistakable Full-Viewport Crafting Progress Overlay while building from uploaded photo */}
+              {uploadAnalyzing && (
+                <div className="absolute inset-0 z-30 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-6">
+                  <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl p-6 shadow-2xl space-y-5">
+                    <div className="flex items-center gap-4">
+                      {uploadPreviewUrl ? (
+                        <div className="relative shrink-0">
+                          <img
+                            src={uploadPreviewUrl}
+                            alt="업로드한 로봇 사진"
+                            className="w-20 h-20 rounded-xl object-cover bg-white border-2 border-sky-400"
+                          />
+                          <div className="absolute -bottom-1.5 -right-1.5 w-7 h-7 rounded-full bg-sky-600 border-2 border-slate-900 flex items-center justify-center">
+                            <Loader2 className="w-4 h-4 text-white animate-spin" />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="w-16 h-16 rounded-xl bg-sky-950 border border-sky-500/60 flex items-center justify-center shrink-0">
+                          <Loader2 className="w-8 h-8 text-sky-400 animate-spin" />
+                        </div>
+                      )}
+                      <div>
+                        <h3 className="text-base font-bold text-white">
+                          사진으로 3D 로봇을 만들고 있어요
+                        </h3>
+                        <p className="text-xs text-slate-400 mt-1">
+                          보통 30~50초 정도 걸립니다. 잠시만 기다려 주세요.
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Smooth animated progress bar + elapsed clock */}
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between text-xs font-mono">
+                        <span className="text-sky-300 font-semibold">
+                          진행률 {Math.min(95, Math.round((uploadElapsedSec / 48) * 92 + 6))}%
+                        </span>
+                        <span className="text-slate-400">
+                          경과 {Math.floor(uploadElapsedSec / 60).toString().padStart(2, '0')}:
+                          {(uploadElapsedSec % 60).toString().padStart(2, '0')}
+                        </span>
+                      </div>
+                      <div className="w-full h-2.5 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
+                        <div
+                          className="h-full bg-gradient-to-r from-sky-500 via-indigo-500 to-cyan-400 transition-all duration-700"
+                          style={{
+                            width: `${Math.min(95, Math.round((uploadElapsedSec / 48) * 92 + 6))}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* 4 Friendly Stage Indicators */}
+                    <div className="space-y-2 text-xs">
+                      {[
+                        { label: '1. 사진 불러오기 및 윤곽 확인', at: 0, doneAt: 4 },
+                        { label: '2. 차체 · 장갑 · 바퀴 · 무기 구조 분석', at: 4, doneAt: 18 },
+                        { label: '3. 3D 도면 파츠와 관절 메커니즘 설계', at: 18, doneAt: 42 },
+                        { label: '4. 3D 조립 및 바닥 수평 · 물리 연결', at: 42, doneAt: 999 },
+                      ].map((stage) => {
+                        const isDone = uploadElapsedSec >= stage.doneAt;
+                        const isActive = uploadElapsedSec >= stage.at && !isDone;
+                        return (
+                          <div
+                            key={stage.label}
+                            className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border transition ${
+                              isDone
+                                ? 'bg-emerald-950/30 border-emerald-800/60 text-emerald-300'
+                                : isActive
+                                ? 'bg-sky-950/50 border-sky-500/70 text-white font-semibold'
+                                : 'bg-slate-950/50 border-slate-800/60 text-slate-500'
+                            }`}
+                          >
+                            {isDone ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                            ) : isActive ? (
+                              <Loader2 className="w-4 h-4 text-sky-400 animate-spin shrink-0" />
+                            ) : (
+                              <div className="w-4 h-4 rounded-full border border-slate-700 shrink-0" />
+                            )}
+                            <span>{stage.label}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
               )}
 
               {/* Left Overlay: Source Photo + Multi-Shape 2D Blueprint Schematic */}
@@ -1865,47 +2137,42 @@ export function App() {
         <div className="flex-1 flex min-h-0">
           {/* Case A: PvP Lobby (Not inside a room yet) */}
           {!pvpRoomState && (
-            <div className="flex-1 overflow-y-auto p-6 bg-gradient-to-b from-slate-950 via-slate-950 to-indigo-950/30">
+            <div className="flex-1 overflow-y-auto p-6 bg-slate-950">
               <div className="max-w-5xl mx-auto space-y-6">
-                <div className="flex items-center justify-between flex-wrap gap-3">
-                  <div>
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-violet-950/80 border border-violet-500/60 text-violet-300 text-[11px] font-bold mb-2">
-                      <Globe className="w-3.5 h-3.5" />
-                      실시간 1v1 온라인 멀티플레이어 (60Hz Host Physics + WebSocket)
-                    </div>
-                    <h2 className="text-2xl font-black text-white">
-                      내 커스텀 3D 배틀로봇으로 실시간 1v1 온라인 대전!
-                    </h2>
-                    <p className="text-xs text-slate-400 mt-1">
-                      사진으로 직접 설계한 나만의 로봇을 들고 방을 만들거나, 친구의 방 코드(6자리)를 입력해 실시간 3D 물리 배틀을 펼치세요.
-                      <span className="text-cyan-300 ml-1">
-                        (브라우저 탭 2개를 열어 http://localhost:5173/ 에서 지금 바로 혼자서도 1v1 테스트 가능!)
-                      </span>
-                    </p>
+                <div className="space-y-1">
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-indigo-950/70 border border-indigo-700/60 text-indigo-300 text-[11px] font-semibold">
+                    <Globe className="w-3.5 h-3.5" />
+                    실시간 1:1 온라인 대전
                   </div>
+                  <h2 className="text-2xl font-bold text-white">
+                    친구와 내 배틀로봇으로 맞붙어 보세요
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    방을 만들어 6자리 코드를 공유하거나, 아래 열린 대기방에 바로 입장할 수 있습니다. 방 안에서도 차고지에서 로봇과 무장을 자유롭게 바꿀 수 있어요.
+                  </p>
                 </div>
 
                 {pvpError && (
-                  <div className="bg-rose-950/80 border border-rose-500/80 rounded-xl p-3 text-xs text-rose-200 font-bold">
-                    ❌ {pvpError}
+                  <div className="bg-rose-950/70 border border-rose-600/70 rounded-xl p-3 text-xs text-rose-200 font-semibold">
+                    {pvpError}
                   </div>
                 )}
                 {pvpNotice && (
-                  <div className="bg-amber-950/70 border border-amber-500/70 rounded-xl p-3 text-xs text-amber-200 font-bold">
-                    ℹ️ {pvpNotice}
+                  <div className="bg-amber-950/60 border border-amber-600/60 rounded-xl p-3 text-xs text-amber-200 font-semibold">
+                    {pvpNotice}
                   </div>
                 )}
 
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                   {/* Left: My Selected BattleBot Card */}
-                  <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-black text-cyan-400">내 출전 3D 로봇</span>
+                      <span className="text-xs font-bold text-slate-200">출전 준비 중인 내 로봇</span>
                       <button
                         onClick={() => setActiveTab('forge')}
-                        className="text-[11px] font-bold text-slate-300 hover:text-cyan-300 underline"
+                        className="text-[11px] font-semibold text-sky-400 hover:text-sky-300"
                       >
-                        제작소에서 교체/업로드 →
+                        공방에서 새 로봇 만들기 →
                       </button>
                     </div>
                     <div className="flex items-center gap-3 bg-slate-950 p-3 rounded-xl border border-slate-800">
@@ -1916,52 +2183,52 @@ export function App() {
                           className="w-20 h-20 rounded-xl object-cover bg-white border border-slate-700 shrink-0"
                         />
                       ) : (
-                        <div className="w-20 h-20 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center text-cyan-400 font-black text-xs shrink-0">
-                          3D CAD
+                        <div className="w-20 h-20 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center text-sky-300 font-bold text-xs shrink-0">
+                          3D 로봇
                         </div>
                       )}
                       <div className="min-w-0 space-y-1">
-                        <div className="text-base font-black text-white truncate">
+                        <div className="text-base font-bold text-white truncate">
                           {blueprint.name}
                         </div>
-                        <div className="text-[11px] text-amber-300 font-semibold truncate">
+                        <div className="text-[11px] text-amber-300 font-medium truncate">
                           {WEAPON_LABELS[blueprint.weaponType]}
                         </div>
-                        <div className="text-[10px] font-mono text-slate-400">
+                        <div className="text-[11px] font-mono text-slate-400">
                           {blueprint.partsList.length}파츠 · {blueprint.chassisWidth.toFixed(2)}×
                           {blueprint.chassisLength.toFixed(2)}m · {blueprint.massKg}kg
                         </div>
                       </div>
                     </div>
 
-                    <div className="space-y-1.5 pt-1">
-                      <label className="text-[11px] font-bold text-slate-300 block">
-                        파일럿 닉네임
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-slate-300 block">
+                        내 닉네임
                       </label>
                       <input
                         type="text"
                         value={pvpNickname}
                         maxLength={20}
                         onChange={(e) => setPvpNickname(e.target.value)}
-                        placeholder="닉네임 입력"
-                        className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-white focus:outline-none focus:border-violet-500"
+                        placeholder="게임에서 사용할 닉네임"
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-semibold text-white focus:outline-none focus:border-indigo-500"
                       />
                     </div>
 
                     <button
                       onClick={() => void handleCreateOnlineRoom()}
-                      className="w-full py-3 rounded-xl bg-gradient-to-r from-violet-600 via-purple-600 to-cyan-600 hover:from-violet-500 hover:to-cyan-500 text-white text-sm font-black flex items-center justify-center gap-2 shadow-xl transition"
+                      className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-lg transition"
                     >
                       <Swords className="w-4 h-4" />
-                      새 1v1 온라인 배틀 방 만들기 (방장)
+                      새 대전 방 만들기
                     </button>
                   </div>
 
                   {/* Right: Join by Room Code + Live Open Rooms List */}
                   <div className="lg:col-span-7 space-y-4">
-                    <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3">
-                      <div className="text-xs font-black text-amber-300">
-                        방 코드로 바로 입장 (게스트)
+                    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+                      <div className="text-xs font-bold text-slate-200">
+                        초대받은 방 코드로 입장하기
                       </div>
                       <div className="flex gap-2">
                         <input
@@ -1973,26 +2240,26 @@ export function App() {
                             if (e.key === 'Enter') joinOnlineRoom(pvpJoinCode);
                           }}
                           placeholder="방 코드 6자리 입력 (예: K7M4P2)"
-                          className="flex-1 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm font-mono font-black tracking-widest uppercase text-cyan-300 placeholder-slate-600 focus:outline-none focus:border-cyan-500"
+                          className="flex-1 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm font-mono font-bold tracking-widest uppercase text-sky-300 placeholder-slate-600 focus:outline-none focus:border-sky-500"
                         />
                         <button
                           onClick={() => joinOnlineRoom(pvpJoinCode)}
-                          className="px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-black shadow transition"
+                          className="px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow transition"
                         >
-                          입장하기
+                          입장
                         </button>
                       </div>
                     </div>
 
-                    <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3">
+                    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-black text-emerald-400 flex items-center gap-1.5">
-                          <Users className="w-4 h-4" />
-                          현재 열린 온라인 대기방 ({pvpOpenRooms.length})
+                        <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                          <Users className="w-4 h-4 text-emerald-400" />
+                          열려 있는 대기방 ({pvpOpenRooms.length})
                         </span>
                         <button
                           onClick={() => void listBattleRooms().then(setPvpOpenRooms)}
-                          className="flex items-center gap-1 text-[11px] font-bold text-slate-400 hover:text-white"
+                          className="flex items-center gap-1 text-[11px] font-semibold text-slate-400 hover:text-white"
                         >
                           <RefreshCw className="w-3 h-3" />
                           새로고침
@@ -2001,38 +2268,38 @@ export function App() {
 
                       {pvpOpenRooms.length === 0 ? (
                         <div className="py-8 text-center text-xs text-slate-500 bg-slate-950/60 rounded-xl border border-dashed border-slate-800">
-                          현재 열려 있는 대기방이 없습니다. 왼쪽에서 새 방을 만들어 보세요!
+                          아직 열려 있는 방이 없습니다. 왼쪽에서 새 대전 방을 만들어 보세요.
                         </div>
                       ) : (
                         <div className="space-y-2 max-h-64 overflow-y-auto">
                           {pvpOpenRooms.map((rm) => (
                             <div
                               key={rm.roomCode}
-                              className="flex items-center justify-between bg-slate-950 px-3 py-2.5 rounded-xl border border-slate-800 hover:border-violet-500/60 transition"
+                              className="flex items-center justify-between bg-slate-950 px-3.5 py-2.5 rounded-xl border border-slate-800 hover:border-slate-600 transition"
                             >
                               <div className="min-w-0">
                                 <div className="flex items-center gap-2">
-                                  <span className="font-mono font-black text-sm text-violet-300">
+                                  <span className="font-mono font-bold text-sm text-indigo-300">
                                     {rm.roomCode}
                                   </span>
-                                  <span className="text-xs font-bold text-white truncate">
+                                  <span className="text-xs font-semibold text-white truncate">
                                     {rm.hostName} · {rm.hostRobotName}
                                   </span>
                                 </div>
-                                <div className="text-[10px] text-slate-400 mt-0.5">
+                                <div className="text-[11px] text-slate-400 mt-0.5">
                                   {rm.hasGuest
                                     ? rm.phase === 'playing'
-                                      ? '⚔️ 경기 진행 중 (2/2)'
+                                      ? '경기 진행 중 (2/2)'
                                       : '매칭 완료 (2/2)'
-                                    : '🟢 도전자 대기 중 (1/2)'}
+                                    : '참가 가능 (1/2 대기 중)'}
                                 </div>
                               </div>
                               <button
                                 disabled={rm.hasGuest}
                                 onClick={() => joinOnlineRoom(rm.roomCode)}
-                                className="px-3 py-1.5 rounded-lg text-xs font-black bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white transition shrink-0"
+                                className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white transition shrink-0"
                               >
-                                {rm.hasGuest ? '가득 참' : '도전장 입장'}
+                                {rm.hasGuest ? '정원 초과' : '입장하기'}
                               </button>
                             </div>
                           ))}
@@ -2045,176 +2312,326 @@ export function App() {
             </div>
           )}
 
-          {/* Case B: Inside Room Waiting Lobby (Host vs Guest Ready Screen) */}
+          {/* Case B: Inside Room Waiting Lobby (Host vs Guest + In-Room Garage + Real-Time Chat!) */}
           {pvpRoomState && pvpRoomState.phase === 'lobby' && (
-            <div className="flex-1 overflow-y-auto p-6 bg-gradient-to-b from-slate-950 via-slate-950 to-violet-950/30">
-              <div className="max-w-4xl mx-auto space-y-5">
-                <div className="bg-slate-900 border border-violet-500/60 rounded-2xl p-4 flex items-center justify-between flex-wrap gap-3 shadow-2xl">
+            <div className="flex-1 overflow-y-auto p-5 bg-slate-950">
+              <div className="max-w-6xl mx-auto space-y-4">
+                {/* Room Header Banner */}
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex items-center justify-between flex-wrap gap-3">
                   <div>
-                    <div className="text-[11px] font-bold text-violet-300">
-                      친구에게 아래 방 코드를 공유하세요! (또는 새 탭에서 같은 코드로 입장)
+                    <div className="text-[11px] font-medium text-slate-400">
+                      이 6자리 코드를 상대방에게 알려주면 바로 같은 방으로 들어올 수 있어요.
                     </div>
                     <div className="flex items-center gap-3 mt-1">
-                      <span className="text-3xl font-mono font-black tracking-widest text-white">
+                      <span className="text-2xl font-mono font-bold tracking-widest text-white">
                         {pvpRoomState.roomCode}
                       </span>
                       <button
                         onClick={() => void handleCopyRoomCode(pvpRoomState.roomCode)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
                           pvpCodeCopied
                             ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-800 hover:bg-violet-700 text-violet-200 border border-violet-500/50'
+                            : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
                         }`}
                       >
                         {pvpCodeCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        {pvpCodeCopied ? '복사 완료!' : '방 코드 복사'}
+                        {pvpCodeCopied ? '복사됨' : '코드 복사'}
                       </button>
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="text-xs font-bold text-cyan-300">
-                      내 역할: {pvpRole === 'host' ? '👑 방장 (HOST)' : '⚔️ 도전자 (GUEST)'}
+                  <div className="flex items-center gap-3">
+                    <div className="text-right">
+                      <div className="text-xs font-bold text-slate-100">
+                        내 권한: {pvpRole === 'host' ? '방장 (경기 시작 가능)' : '도전자 (게스트)'}
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono">
+                        응답 속도 {pvpPingMs !== null ? `${pvpPingMs} ms` : '확인 중...'}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-400 font-mono">
-                      네트워크 지연: {pvpPingMs !== null ? `${pvpPingMs} ms` : '측정 중...'}
-                    </div>
+                    {pvpRole === 'host' ? (
+                      <button
+                        disabled={!pvpRoomState.guest}
+                        onClick={() => roomClientRef.current?.startMatch()}
+                        className="px-6 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-bold flex items-center gap-2 shadow-lg transition"
+                      >
+                        <Swords className="w-4 h-4" />
+                        {pvpRoomState.guest ? '1:1 대전 시작' : '상대 입장 대기 중'}
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() =>
+                          roomClientRef.current?.setReady(!(pvpRoomState.guest?.ready ?? false))
+                        }
+                        className={`px-6 py-2.5 rounded-xl text-sm font-bold flex items-center gap-2 shadow-lg transition ${
+                          pvpRoomState.guest?.ready
+                            ? 'bg-slate-800 border border-slate-600 text-slate-200 hover:bg-slate-700'
+                            : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        {pvpRoomState.guest?.ready ? '준비 완료 (취소)' : '준비 완료'}
+                      </button>
+                    )}
                   </div>
                 </div>
 
                 {pvpError && (
-                  <div className="bg-rose-950/80 border border-rose-500/80 rounded-xl p-3 text-xs text-rose-200 font-bold">
-                    ❌ {pvpError}
+                  <div className="bg-rose-950/70 border border-rose-600/70 rounded-xl p-3 text-xs text-rose-200 font-semibold">
+                    {pvpError}
                   </div>
                 )}
                 {pvpNotice && (
-                  <div className="bg-amber-950/70 border border-amber-500/70 rounded-xl p-3 text-xs text-amber-200 font-bold">
-                    ℹ️ {pvpNotice}
+                  <div className="bg-amber-950/60 border border-amber-600/60 rounded-xl p-3 text-xs text-amber-200 font-semibold">
+                    {pvpNotice}
                   </div>
                 )}
 
-                {/* P1 (Host) vs P2 (Guest) Matchup Cards */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* P1 Host */}
-                  <div className="bg-slate-900 border-2 border-cyan-500/60 rounded-2xl p-4 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-black text-cyan-400">
-                        P1 · 방장 (HOST)
-                      </span>
-                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-950 border border-emerald-500/60 text-emerald-300">
-                        ✅ 준비 완료
-                      </span>
-                    </div>
-                    <div className="text-lg font-black text-white">
-                      {pvpRoomState.host?.name ?? '대기 중'}
-                    </div>
-                    {pvpRoomState.host?.blueprint && (
-                      <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-1">
-                        <div className="text-sm font-black text-cyan-300">
-                          🤖 {pvpRoomState.host.blueprint.name}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                  {/* Left 7 Cols: Matchup Cards + In-Room Garage & Weapon Loadout */}
+                  <div className="lg:col-span-7 space-y-4">
+                    {/* P1 (Host) vs P2 (Guest) Matchup Cards */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="bg-slate-900 border border-sky-700/60 rounded-2xl p-4 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-sky-400">
+                            방장 {pvpRoomState.host?.playerId === pvpPlayerId ? '(나)' : ''}
+                          </span>
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950 border border-emerald-700/60 text-emerald-300">
+                            준비 완료
+                          </span>
                         </div>
-                        <div className="text-[11px] text-amber-300">
-                          {WEAPON_LABELS[pvpRoomState.host.blueprint.weaponType]}
+                        <div className="text-base font-bold text-white truncate">
+                          {pvpRoomState.host?.name ?? '연결 중...'}
                         </div>
-                        <div className="text-[10px] font-mono text-slate-400">
-                          {pvpRoomState.host.blueprint.partsList.length}파츠 ·{' '}
-                          {pvpRoomState.host.blueprint.chassisWidth.toFixed(2)}×
-                          {pvpRoomState.host.blueprint.chassisLength.toFixed(2)}m
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* P2 Guest */}
-                  <div
-                    className={`bg-slate-900 border-2 rounded-2xl p-4 space-y-3 ${
-                      pvpRoomState.guest
-                        ? 'border-rose-500/60'
-                        : 'border-dashed border-slate-700'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-black text-rose-400">
-                        P2 · 도전자 (GUEST)
-                      </span>
-                      {pvpRoomState.guest ? (
-                        <span
-                          className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${
-                            pvpRoomState.guest.ready
-                              ? 'bg-emerald-950 border-emerald-500/60 text-emerald-300'
-                              : 'bg-amber-950 border-amber-500/60 text-amber-300'
-                          }`}
-                        >
-                          {pvpRoomState.guest.ready ? '✅ 준비 완료' : '⏳ 준비 대기 중'}
-                        </span>
-                      ) : (
-                        <span className="text-[11px] font-bold text-slate-500">빈 자리</span>
-                      )}
-                    </div>
-
-                    {pvpRoomState.guest ? (
-                      <>
-                        <div className="text-lg font-black text-white">
-                          {pvpRoomState.guest.name}
-                        </div>
-                        {pvpRoomState.guest.blueprint && (
-                          <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-1">
-                            <div className="text-sm font-black text-rose-300">
-                              🤖 {pvpRoomState.guest.blueprint.name}
+                        {pvpRoomState.host?.blueprint && (
+                          <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 space-y-1">
+                            <div className="text-xs font-bold text-sky-300 truncate">
+                              {pvpRoomState.host.blueprint.name}
                             </div>
-                            <div className="text-[11px] text-amber-300">
-                              {WEAPON_LABELS[pvpRoomState.guest.blueprint.weaponType]}
+                            <div className="text-[11px] text-slate-300 truncate">
+                              {WEAPON_LABELS[pvpRoomState.host.blueprint.weaponType]}
                             </div>
-                            <div className="text-[10px] font-mono text-slate-400">
-                              {pvpRoomState.guest.blueprint.partsList.length}파츠 ·{' '}
-                              {pvpRoomState.guest.blueprint.chassisWidth.toFixed(2)}×
-                              {pvpRoomState.guest.blueprint.chassisLength.toFixed(2)}m
+                            <div className="text-[10px] font-mono text-slate-500">
+                              {pvpRoomState.host.blueprint.partsList.length}파츠 ·{' '}
+                              {pvpRoomState.host.blueprint.chassisWidth.toFixed(2)}×
+                              {pvpRoomState.host.blueprint.chassisLength.toFixed(2)}m
                             </div>
                           </div>
                         )}
-                      </>
-                    ) : (
-                      <div className="py-6 text-center text-xs text-slate-400 space-y-1">
-                        <div className="animate-pulse font-bold text-slate-300">
-                          상대 플레이어 입장을 기다리는 중...
+                      </div>
+
+                      <div
+                        className={`bg-slate-900 border rounded-2xl p-4 space-y-2.5 ${
+                          pvpRoomState.guest
+                            ? 'border-rose-700/60'
+                            : 'border-dashed border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-rose-400">
+                            도전자 {pvpRoomState.guest?.playerId === pvpPlayerId ? '(나)' : ''}
+                          </span>
+                          {pvpRoomState.guest ? (
+                            <span
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                                pvpRoomState.guest.ready
+                                  ? 'bg-emerald-950 border-emerald-700/60 text-emerald-300'
+                                  : 'bg-amber-950 border-amber-700/60 text-amber-300'
+                              }`}
+                            >
+                              {pvpRoomState.guest.ready ? '준비 완료' : '준비 대기'}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-slate-500">빈 자리</span>
+                          )}
                         </div>
-                        <div className="text-[11px] text-slate-500">
-                          방 코드 <strong className="text-violet-300">{pvpRoomState.roomCode}</strong> 로 입장하면 양쪽의 커스텀 3D 로봇이 자동 동기화됩니다!
+
+                        {pvpRoomState.guest ? (
+                          <>
+                            <div className="text-base font-bold text-white truncate">
+                              {pvpRoomState.guest.name}
+                            </div>
+                            {pvpRoomState.guest.blueprint && (
+                              <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 space-y-1">
+                                <div className="text-xs font-bold text-rose-300 truncate">
+                                  {pvpRoomState.guest.blueprint.name}
+                                </div>
+                                <div className="text-[11px] text-slate-300 truncate">
+                                  {WEAPON_LABELS[pvpRoomState.guest.blueprint.weaponType]}
+                                </div>
+                                <div className="text-[10px] font-mono text-slate-500">
+                                  {pvpRoomState.guest.blueprint.partsList.length}파츠 ·{' '}
+                                  {pvpRoomState.guest.blueprint.chassisWidth.toFixed(2)}×
+                                  {pvpRoomState.guest.blueprint.chassisLength.toFixed(2)}m
+                                </div>
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <div className="py-5 text-center text-xs text-slate-500 space-y-1">
+                            <div className="font-semibold text-slate-300">
+                              상대방의 입장을 기다리고 있어요
+                            </div>
+                            <div className="text-[11px]">
+                              방 코드 <strong className="text-slate-200">{pvpRoomState.roomCode}</strong> 를 공유해 보세요.
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* In-Room Garage: Switch Custom/Preset Robot & Customize Weapon/Colors LIVE! */}
+                    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                          <Wrench className="w-3.5 h-3.5 text-sky-400" />
+                          방 안 차고지 · 로봇 및 무장 변경
+                        </span>
+                        <span className="text-[11px] text-slate-400">
+                          변경 시 상대 화면에 실시간 반영
+                        </span>
+                      </div>
+
+                      {/* Saved Custom Photo Robots */}
+                      {garageRobots.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-semibold text-sky-300">
+                            내가 만든 커스텀 로봇 ({garageRobots.length})
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                            {garageRobots.map((entry) => (
+                              <button
+                                key={entry.id}
+                                type="button"
+                                onClick={() => handleEquipGarageRobot(entry)}
+                                className={`flex items-center gap-2 p-2 rounded-xl border text-left transition ${
+                                  blueprint.id === entry.id
+                                    ? 'bg-sky-950/60 border-sky-500'
+                                    : 'bg-slate-950 border-slate-800 hover:border-slate-600'
+                                }`}
+                              >
+                                {entry.blueprint.sourceImageUrl ? (
+                                  <img
+                                    src={entry.blueprint.sourceImageUrl}
+                                    alt={entry.blueprint.name}
+                                    className="w-9 h-9 rounded-lg object-cover bg-white border border-slate-700 shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-9 h-9 rounded-lg bg-slate-800 flex items-center justify-center text-[10px] font-bold text-sky-300 shrink-0">
+                                    3D
+                                  </div>
+                                )}
+                                <div className="min-w-0">
+                                  <div className="text-[11px] font-bold text-white truncate">
+                                    {entry.blueprint.name}
+                                  </div>
+                                  <div className="text-[9px] text-slate-400 truncate">
+                                    {entry.blueprint.partsList.length}파츠
+                                  </div>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 6 Built-in Studio Robots */}
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-semibold text-slate-300">
+                          기본 배틀로봇 6종
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          {PHOTO_PRESETS.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => void handleSelectPreset(item)}
+                              className={`flex items-center gap-2 p-2 rounded-xl border text-left transition ${
+                                blueprint.id === item.id
+                                  ? 'bg-sky-950/60 border-sky-500'
+                                  : 'bg-slate-950 border-slate-800 hover:border-slate-600'
+                              }`}
+                            >
+                              <img
+                                src={item.imageUrl}
+                                alt={item.name}
+                                className="w-9 h-9 rounded-lg object-cover bg-white border border-slate-700 shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-[11px] font-bold text-white truncate">
+                                  {item.name}
+                                </div>
+                                <div className="text-[9px] text-slate-400 truncate">
+                                  {item.badge}
+                                </div>
+                              </div>
+                            </button>
+                          ))}
                         </div>
                       </div>
-                    )}
-                  </div>
-                </div>
 
-                {/* Action Bar */}
-                <div className="flex items-center justify-center gap-3 pt-2">
-                  {pvpRole === 'host' ? (
-                    <button
-                      disabled={!pvpRoomState.guest}
-                      onClick={() => roomClientRef.current?.startMatch()}
-                      className="px-8 py-3.5 rounded-2xl bg-gradient-to-r from-red-600 via-orange-500 to-amber-500 hover:from-red-500 hover:to-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-white text-base font-black flex items-center gap-2 shadow-2xl transition"
-                    >
-                      <Swords className="w-5 h-5" />
-                      {pvpRoomState.guest
-                        ? '1v1 실시간 온라인 배틀 시작!'
-                        : '상대방이 입장하면 시작할 수 있습니다'}
-                    </button>
-                  ) : (
-                    <button
-                      onClick={() =>
-                        roomClientRef.current?.setReady(!(pvpRoomState.guest?.ready ?? false))
-                      }
-                      className={`px-8 py-3.5 rounded-2xl text-base font-black flex items-center gap-2 shadow-2xl transition ${
-                        pvpRoomState.guest?.ready
-                          ? 'bg-slate-800 border border-slate-600 text-slate-200 hover:bg-slate-700'
-                          : 'bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white'
-                      }`}
-                    >
-                      <CheckCircle2 className="w-5 h-5" />
-                      {pvpRoomState.guest?.ready
-                        ? '준비 완료됨 (방장의 시작 대기 중 · 클릭 시 취소)'
-                        : '경기 준비 완료!'}
-                    </button>
-                  )}
+                      {/* Weapon & Color Quick Loadout */}
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-1 border-t border-slate-800">
+                        <div className="sm:col-span-8 space-y-1">
+                          <label className="text-[11px] font-semibold text-slate-300 block">
+                            장착 무장 변경
+                          </label>
+                          <select
+                            value={blueprint.weaponType}
+                            onChange={(e) =>
+                              handleChangeOnlineWeapon(e.target.value as CADWeaponType)
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100 focus:outline-none focus:border-sky-500"
+                          >
+                            {Object.entries(WEAPON_LABELS).map(([k, label]) => (
+                              <option key={k} value={k}>
+                                {label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-4 space-y-1">
+                          <label className="text-[11px] font-semibold text-slate-300 block">
+                            차체 · 포인트 색상
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="color"
+                              value={blueprint.palette.primary}
+                              onChange={(e) =>
+                                handleChangeOnlineColor('primary', e.target.value)
+                              }
+                              title="차체 주색상"
+                              className="h-8 w-full rounded bg-slate-950 border border-slate-700 cursor-pointer"
+                            />
+                            <input
+                              type="color"
+                              value={blueprint.palette.accent}
+                              onChange={(e) =>
+                                handleChangeOnlineColor('accent', e.target.value)
+                              }
+                              title="무기·포인트 색상"
+                              className="h-8 w-full rounded bg-slate-950 border border-slate-700 cursor-pointer"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right 5 Cols: Real-Time Room Chat */}
+                  <div className="lg:col-span-5 flex flex-col gap-3">
+                    <RoomChatPanel
+                      messages={pvpChatMessages}
+                      onSend={(text) => roomClientRef.current?.sendChat(text)}
+                    />
+                    <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-3.5 text-[11px] text-slate-400 space-y-1.5">
+                      <div className="font-bold text-slate-200">온라인 대전 조작 안내</div>
+                      <div>• <strong className="text-slate-200">W / A / S / D</strong> 또는 방향키: 전진 · 후진 · 회전</div>
+                      <div>• <strong className="text-slate-200">Space</strong>: 무기 작동 (플리퍼, 해머, 해머쏘, 회전 토글 등)</div>
+                      <div>• <strong className="text-slate-200">승리 조건</strong>: 상대를 전복시키거나 구동부를 파괴해 5초간 이동 불가 상태로 만들면 K.O. 승리</div>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -2383,19 +2800,26 @@ export function App() {
                     </div>
                   </main>
 
-                  {/* Right Sidebar: Online Match Telemetry & Detached Parts Feed */}
+                  {/* Right Sidebar: Online Match Telemetry + Live Chat + Detached Parts Feed */}
                   <aside className="w-80 bg-slate-900 border-l border-slate-800 p-3 flex flex-col gap-3 shrink-0 overflow-y-auto">
-                    <div className="bg-violet-950/40 border border-violet-700/60 p-2.5 rounded-xl space-y-1">
-                      <div className="flex items-center justify-between text-xs font-black text-violet-300">
-                        <span>🌐 실시간 1v1 온라인 대전</span>
+                    <div className="bg-slate-950 border border-slate-800 p-2.5 rounded-xl space-y-1">
+                      <div className="flex items-center justify-between text-xs font-bold text-slate-100">
+                        <span>실시간 1:1 온라인 대전</span>
                         <span className="font-mono text-[10px] text-emerald-300">
-                          {pvpRole === 'host' ? 'HOST 60Hz' : 'GUEST SYNC'}
+                          {pvpRole === 'host' ? '방장' : '게스트'} · {pvpPingMs ?? '--'}ms
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-300 font-mono">
-                        방 코드: <strong>{pvpRoomState.roomCode}</strong> · 매치 #{pvpRoomState.matchId}
+                      <div className="text-[11px] text-slate-400 font-mono">
+                        방 {pvpRoomState.roomCode} · 매치 #{pvpRoomState.matchId}
                       </div>
                     </div>
+
+                    {/* Live In-Game Chat Panel */}
+                    <RoomChatPanel
+                      compact
+                      messages={pvpChatMessages}
+                      onSend={(text) => roomClientRef.current?.sendChat(text)}
+                    />
 
                     <div className="grid grid-cols-2 gap-2 text-xs font-mono">
                       <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">

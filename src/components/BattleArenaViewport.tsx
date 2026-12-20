@@ -1188,6 +1188,14 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
       if (hostFallbackInterval !== null) window.clearInterval(hostFallbackInterval);
       flushGuestInputRef.current = () => {};
       resizeObserver.disconnect();
+      sparkGeo.dispose();
+      sparkMatA.dispose();
+      sparkMatB.dispose();
+      contactGeo.dispose();
+      contactMat.dispose();
+      normalMat.dispose();
+      ring.geometry.dispose();
+      (ring.material as THREE.Material).dispose();
       builtPlayer.dispose();
       builtEnemy.dispose();
       controls.dispose();

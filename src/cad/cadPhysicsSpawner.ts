@@ -1368,6 +1368,130 @@ export function spawnCADBlueprintArena(
         lowerAngle: -0.35,
         upperAngle: 2.1,
       });
+    } else if (
+      enemyBp.weaponType === 'hammersaw' ||
+      enemyBp.weaponType === 'photo-custom-weapon' ||
+      enemyBp.weaponType === 'articulated-spinner' ||
+      enemyBp.weaponType === 'hydraulic-crusher' ||
+      enemyBp.weaponType === 'lifter-arm' ||
+      enemyBp.weaponType === 'flamethrower-wedge' ||
+      enemyBp.weaponType === 'ramming-spike'
+    ) {
+      const rootJ = enemyBp.freeformAssembly?.weaponJoints?.[0];
+      eAnchor = rootJ
+        ? new Vec3(rootJ.pivot[0], rootJ.pivot[1], rootJ.pivot[2])
+        : enemyBp.weaponType === 'lifter-arm' ||
+          enemyBp.weaponType === 'articulated-spinner' ||
+          enemyBp.weaponType === 'flamethrower-wedge' ||
+          enemyBp.weaponType === 'ramming-spike'
+        ? new Vec3(0, 0.08, -(el * 0.42))
+        : new Vec3(0, eh * 0.52, el * 0.12);
+      const isRootSpin = rootJ?.motion === 'spin';
+      const reach =
+        enemyBp.weaponType === 'hammersaw' ||
+        enemyBp.weaponType === 'photo-custom-weapon' ||
+        enemyBp.weaponType === 'hydraulic-crusher'
+          ? 1.45 * ews
+          : 0.95 * ews;
+      enemyWeaponBody = world.addBody(
+        new RigidBody({
+          id: 'enemy-weapon',
+          label: `${enemyBp.name} Weapon`,
+          position: enemyChassis.position.add(facePlayerQuat.rotateVec3(eAnchor)),
+          orientation: facePlayerQuat,
+          collisionGroup: GROUP_ENEMY,
+          collisionMask: GROUP_ENV | GROUP_PLAYER,
+          colliders: [
+            {
+              id: 'ew-articulated',
+              shape: createBoxShape(0.28 * ews, 0.24 * ews, 0.48 * ews),
+              localPosition: new Vec3(0, 0, -reach * 0.65),
+              localOrientation: Quat.identity(),
+              mass: 5.8,
+              friction: 0.35,
+              restitution: 0.42,
+              tag: 'enemy-weapon',
+              color: enemyBp.palette.accent,
+            },
+          ],
+        })
+      );
+      const jAxis = rootJ
+        ? new Vec3(rootJ.axis[0], rootJ.axis[1], rootJ.axis[2]).normalize()
+        : Vec3.unitX();
+      enemyWeaponJoint = new RevoluteJoint({
+        id: 'joint-enemy-weapon',
+        bodyA: enemyChassis,
+        bodyB: enemyWeaponBody,
+        localAnchorA: eAnchor,
+        localAnchorB: Vec3.zero(),
+        localAxisA: jAxis.lengthSq() > 0.01 ? jAxis : Vec3.unitX(),
+        localAxisB: jAxis.lengthSq() > 0.01 ? jAxis : Vec3.unitX(),
+        enableMotor: true,
+        motorSpeed: isRootSpin ? rootJ?.speed ?? 38 : 3.5,
+        maxMotorTorque: isRootSpin ? 160 : 260,
+        enableLimit: !isRootSpin,
+        lowerAngle: rootJ?.limits ? rootJ.limits[0] : -0.55,
+        upperAngle: rootJ?.limits ? rootJ.limits[1] : 1.55,
+      });
+      if (isRootSpin) {
+        enemySpinner = new SpinWeaponController({
+          chassis: enemyChassis,
+          weaponBody: enemyWeaponBody,
+          joint: enemyWeaponJoint,
+          targetOmega: rootJ?.speed ?? 38,
+          maxTorque: 160,
+          gyroCoupling: 0.14,
+        });
+      }
+    } else if (enemyBp.weaponType === 'twin-vertical-disc') {
+      const discR = Math.min(0.42 * ews, Math.max(0.26, ewr * 0.88));
+      eAnchor = new Vec3(0, 0.12, -(el * 0.5 - 0.04));
+      enemyWeaponBody = world.addBody(
+        new RigidBody({
+          id: 'enemy-weapon',
+          label: `${enemyBp.name} Twin Disc`,
+          position: enemyChassis.position.add(facePlayerQuat.rotateVec3(eAnchor)),
+          orientation: facePlayerQuat,
+          angularVelocity: new Vec3(40, 0, 0),
+          inertiaScale: 1.5,
+          collisionGroup: GROUP_ENEMY,
+          collisionMask: GROUP_ENV | GROUP_PLAYER,
+          colliders: [
+            {
+              id: 'ew-tdisc',
+              shape: createCylinderShape(discR, ew * 0.26, 'x', 12),
+              localPosition: Vec3.zero(),
+              localOrientation: Quat.identity(),
+              mass: 5.5,
+              friction: 0.35,
+              restitution: 0.42,
+              tag: 'enemy-weapon',
+              color: enemyBp.palette.accent,
+            },
+          ],
+        })
+      );
+      enemyWeaponJoint = new RevoluteJoint({
+        id: 'joint-enemy-weapon',
+        bodyA: enemyChassis,
+        bodyB: enemyWeaponBody,
+        localAnchorA: eAnchor,
+        localAnchorB: Vec3.zero(),
+        localAxisA: Vec3.unitX(),
+        localAxisB: Vec3.unitX(),
+        enableMotor: true,
+        motorSpeed: 40,
+        maxMotorTorque: 155,
+      });
+      enemySpinner = new SpinWeaponController({
+        chassis: enemyChassis,
+        weaponBody: enemyWeaponBody,
+        joint: enemyWeaponJoint,
+        targetOmega: 40,
+        maxTorque: 155,
+        gyroCoupling: 0.16,
+      });
     } else {
       // horizontal-spinner
       eAnchor = new Vec3(0, 0.02, -(el * 0.5 + 0.52 * ews));

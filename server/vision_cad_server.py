@@ -19,6 +19,7 @@ import os
 import random
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -29,6 +30,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
+from starlette.websockets import WebSocketState
 
 SERVER_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SERVER_DIR.parent
@@ -436,19 +438,28 @@ ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 class PlayerSlot:
     ws: WebSocket
     role: str  # "host" | "guest"
+    player_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     name: str = "PLAYER"
     ready: bool = False
     blueprint: Optional[Dict[str, Any]] = None
+    last_seen: float = field(default_factory=time.time)
+
+    def is_alive(self, now: float) -> bool:
+        if self.ws.client_state != WebSocketState.CONNECTED:
+            return False
+        return (now - self.last_seen) < 25.0
 
 
 @dataclass
 class BattleRoom:
     code: str
     created_at: float = field(default_factory=time.time)
+    had_players: bool = False
     phase: str = "lobby"  # "lobby" | "playing"
     match_id: int = 0
     host: Optional[PlayerSlot] = None
     guest: Optional[PlayerSlot] = None
+    chat_history: List[Dict[str, Any]] = field(default_factory=list)
 
     def public_summary(self) -> Dict[str, Any]:
         return {
@@ -476,6 +487,7 @@ class BattleRoom:
             if not slot:
                 return None
             return {
+                "playerId": slot.player_id,
                 "role": slot.role,
                 "name": slot.name,
                 "ready": slot.ready,
@@ -489,6 +501,7 @@ class BattleRoom:
             "matchId": self.match_id,
             "host": serialize_slot(self.host),
             "guest": serialize_slot(self.guest),
+            "chatHistory": self.chat_history[-40:],
         }
 
 
@@ -504,6 +517,8 @@ def generate_room_code() -> str:
 
 
 async def safe_ws_send(ws: WebSocket, payload: Dict[str, Any]) -> bool:
+    if ws.client_state != WebSocketState.CONNECTED:
+        return False
     try:
         await ws.send_json(payload)
         return True
@@ -511,33 +526,134 @@ async def safe_ws_send(ws: WebSocket, payload: Dict[str, Any]) -> bool:
         return False
 
 
-async def broadcast_room_state(room: BattleRoom) -> None:
-    payload = room.full_state_payload()
+def make_chat_entry(
+    sender_name: str,
+    sender_role: str,
+    text: str,
+    is_system: bool = False,
+) -> Dict[str, Any]:
+    return {
+        "id": uuid.uuid4().hex[:10],
+        "senderName": sender_name,
+        "senderRole": sender_role,
+        "text": text[:200],
+        "ts": int(time.time() * 1000),
+        "isSystem": is_system,
+    }
+
+
+async def broadcast_chat(
+    room: BattleRoom,
+    sender_name: str,
+    sender_role: str,
+    text: str,
+    is_system: bool = False,
+) -> None:
+    entry = make_chat_entry(sender_name, sender_role, text, is_system=is_system)
+    room.chat_history.append(entry)
+    if len(room.chat_history) > 60:
+        room.chat_history = room.chat_history[-60:]
+    payload = {"type": "chat_message", "message": entry}
     if room.host:
         await safe_ws_send(room.host.ws, payload)
     if room.guest:
         await safe_ws_send(room.guest.ws, payload)
 
 
-@app.post("/api/rooms")
-def create_battle_room():
-    # Clean stale empty rooms older than 10 minutes
+async def ensure_room_integrity(room: BattleRoom) -> bool:
+    """
+    Prunes disconnected/half-open sockets, promotes guest -> host if host is gone,
+    and auto-deletes empty rooms from BATTLE_ROOMS.
+    Returns True if the room still exists, False if deleted.
+    """
     now = time.time()
-    stale = [
-        code
-        for code, rm in BATTLE_ROOMS.items()
-        if rm.host is None and rm.guest is None and (now - rm.created_at) > 600
-    ]
-    for code in stale:
-        BATTLE_ROOMS.pop(code, None)
+    host_died = room.host is not None and not room.host.is_alive(now)
+    guest_died = room.guest is not None and not room.guest.is_alive(now)
 
+    if host_died:
+        room.host = None
+        room.phase = "lobby"
+    if guest_died:
+        room.guest = None
+        room.phase = "lobby"
+
+    # Auto-promote remaining guest to host whenever host slot is empty!
+    if room.host is None and room.guest is not None:
+        promoted = room.guest
+        promoted.role = "host"
+        promoted.ready = True
+        room.host = promoted
+        room.guest = None
+        room.phase = "lobby"
+        await safe_ws_send(
+            promoted.ws,
+            {
+                "type": "assigned",
+                "role": "host",
+                "playerId": promoted.player_id,
+                "roomCode": room.code,
+                "notice": "기존 방장이 나가서 방장 권한이 자동으로 이전되었습니다.",
+            },
+        )
+        await broadcast_chat(
+            room,
+            "시스템",
+            "system",
+            f"기존 방장이 나가서 {promoted.name}님에게 방장 권한이 양도되었습니다.",
+            is_system=True,
+        )
+
+    # Auto-delete empty rooms immediately once players have left (or unclaimed after 15s)
+    if room.host is None and room.guest is None:
+        if room.had_players or (now - room.created_at) > 15.0:
+            BATTLE_ROOMS.pop(room.code, None)
+            return False
+    return True
+
+
+async def prune_all_rooms() -> None:
+    for code in list(BATTLE_ROOMS.keys()):
+        rm = BATTLE_ROOMS.get(code)
+        if rm is not None:
+            await ensure_room_integrity(rm)
+
+
+async def broadcast_room_state(room: BattleRoom) -> None:
+    if not await ensure_room_integrity(room):
+        return
+    payload = room.full_state_payload()
+    host_ok = True
+    guest_ok = True
+    if room.host:
+        host_ok = await safe_ws_send(room.host.ws, payload)
+    if room.guest:
+        guest_ok = await safe_ws_send(room.guest.ws, payload)
+    if not host_ok or not guest_ok:
+        if not host_ok and room.host:
+            room.host = None
+            room.phase = "lobby"
+        if not guest_ok and room.guest:
+            room.guest = None
+            room.phase = "lobby"
+        if await ensure_room_integrity(room):
+            refreshed = room.full_state_payload()
+            if room.host:
+                await safe_ws_send(room.host.ws, refreshed)
+            if room.guest:
+                await safe_ws_send(room.guest.ws, refreshed)
+
+
+@app.post("/api/rooms")
+async def create_battle_room():
+    await prune_all_rooms()
     code = generate_room_code()
     BATTLE_ROOMS[code] = BattleRoom(code=code)
     return {"ok": True, "roomCode": code}
 
 
 @app.get("/api/rooms")
-def list_battle_rooms():
+async def list_battle_rooms():
+    await prune_all_rooms()
     rooms_list = [
         rm.public_summary()
         for rm in sorted(BATTLE_ROOMS.values(), key=lambda r: r.created_at, reverse=True)
@@ -557,19 +673,24 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
         return
 
     room = BATTLE_ROOMS.get(code)
+    if room is not None:
+        still_alive = await ensure_room_integrity(room)
+        if not still_alive:
+            room = None
+
     if room is None:
         # Allow creating room on-the-fly if user connects directly with a valid code
         room = BattleRoom(code=code)
         BATTLE_ROOMS[code] = room
 
     if room.host is None:
-        role = "host"
-        slot = PlayerSlot(ws=websocket, role="host")
+        slot = PlayerSlot(ws=websocket, role="host", ready=True)
         room.host = slot
+        room.had_players = True
     elif room.guest is None:
-        role = "guest"
-        slot = PlayerSlot(ws=websocket, role="guest")
+        slot = PlayerSlot(ws=websocket, role="guest", ready=False)
         room.guest = slot
+        room.had_players = True
     else:
         await safe_ws_send(
             websocket,
@@ -578,12 +699,21 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
         await websocket.close()
         return
 
-    await safe_ws_send(websocket, {"type": "assigned", "role": role, "roomCode": code})
+    await safe_ws_send(
+        websocket,
+        {
+            "type": "assigned",
+            "role": slot.role,
+            "playerId": slot.player_id,
+            "roomCode": code,
+        },
+    )
     await broadcast_room_state(room)
 
     try:
         while True:
             msg = await websocket.receive_json()
+            slot.last_seen = time.time()
             if not isinstance(msg, dict):
                 continue
             mtype = msg.get("type")
@@ -594,18 +724,53 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
 
             if mtype == "join":
                 raw_name = str(msg.get("playerName") or "").strip()
-                slot.name = raw_name[:20] if raw_name else ("HOST" if slot.role == "host" else "GUEST")
+                slot.name = raw_name[:20] if raw_name else ("방장" if slot.role == "host" else "도전자")
                 bp = msg.get("blueprint")
                 if isinstance(bp, dict):
                     slot.blueprint = bp
                 slot.ready = slot.role == "host"
+                # Re-assert role & playerId right after join so client role is 100% locked in!
+                await safe_ws_send(
+                    websocket,
+                    {
+                        "type": "assigned",
+                        "role": slot.role,
+                        "playerId": slot.player_id,
+                        "roomCode": code,
+                    },
+                )
+                await broadcast_chat(
+                    room,
+                    "시스템",
+                    "system",
+                    f"{slot.name}님이 {'방장' if slot.role == 'host' else '도전자'}으로 입장했습니다.",
+                    is_system=True,
+                )
                 await broadcast_room_state(room)
+                continue
+
+            if mtype == "chat":
+                text = str(msg.get("text") or "").strip()
+                if text:
+                    await broadcast_chat(room, slot.name, slot.role, text, is_system=False)
                 continue
 
             if mtype == "update_blueprint":
                 bp = msg.get("blueprint")
                 if isinstance(bp, dict):
+                    prev_name = (slot.blueprint or {}).get("name")
+                    prev_wpn = (slot.blueprint or {}).get("weaponType")
                     slot.blueprint = bp
+                    new_name = bp.get("name", "커스텀 로봇")
+                    new_wpn = bp.get("weaponType", "")
+                    if prev_name != new_name or prev_wpn != new_wpn:
+                        await broadcast_chat(
+                            room,
+                            "시스템",
+                            "system",
+                            f"{slot.name}님이 출전 로봇을 [{new_name}] 구성으로 변경했습니다.",
+                            is_system=True,
+                        )
                 await broadcast_room_state(room)
                 continue
 
@@ -615,9 +780,13 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
                 continue
 
             if mtype == "start_match":
-                if slot.role != "host":
+                if room.host is not slot:
+                    await safe_ws_send(
+                        websocket,
+                        {"type": "error", "message": "경기 시작은 방장만 누를 수 있습니다."},
+                    )
                     continue
-                if room.guest is None or not room.host or not room.host.blueprint or not room.guest.blueprint:
+                if room.guest is None or not room.host.blueprint or not room.guest.blueprint:
                     await safe_ws_send(
                         websocket,
                         {"type": "error", "message": "상대 플레이어가 입장해야 경기를 시작할 수 있습니다."},
@@ -625,6 +794,13 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
                     continue
                 room.phase = "playing"
                 room.match_id += 1
+                await broadcast_chat(
+                    room,
+                    "시스템",
+                    "system",
+                    f"매치 #{room.match_id} 시작! {room.host.name} vs {room.guest.name}",
+                    is_system=True,
+                )
                 await broadcast_room_state(room)
                 start_msg = {"type": "match_start", "matchId": room.match_id}
                 await safe_ws_send(room.host.ws, start_msg)
@@ -635,6 +811,13 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
                 if room.host and room.guest:
                     room.phase = "playing"
                     room.match_id += 1
+                    await broadcast_chat(
+                        room,
+                        "시스템",
+                        "system",
+                        f"재경기 매치 #{room.match_id} 시작!",
+                        is_system=True,
+                    )
                     rematch_msg = {"type": "rematch", "matchId": room.match_id}
                     await safe_ws_send(room.host.ws, rematch_msg)
                     await safe_ws_send(room.guest.ws, rematch_msg)
@@ -647,16 +830,23 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
                     room.host.ready = True
                 if room.guest:
                     room.guest.ready = False
+                await broadcast_chat(
+                    room,
+                    "시스템",
+                    "system",
+                    "대기실로 복귀했습니다. 차고지에서 로봇과 무장을 바꿀 수 있습니다.",
+                    is_system=True,
+                )
                 await broadcast_room_state(room)
                 continue
 
             # High-frequency real-time gameplay relay (zero mutation overhead!)
-            if mtype == "guest_input" and slot.role == "guest":
+            if mtype == "guest_input" and room.guest is slot:
                 if room.host:
                     await safe_ws_send(room.host.ws, msg)
                 continue
 
-            if mtype == "arena_snapshot" and slot.role == "host":
+            if mtype == "arena_snapshot" and room.host is slot:
                 if room.guest:
                     await safe_ws_send(room.guest.ws, msg)
                 continue
@@ -667,43 +857,62 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
         print(f"[PvP Room {code}] WS error ({slot.role}): {exc}", flush=True)
     finally:
         was_playing = room.phase == "playing"
+        departed_name = slot.name
         if room.host is slot:
             room.host = None
             room.phase = "lobby"
             if room.guest is not None:
-                # Promote guest to host cleanly so the room stays usable!
-                room.guest.role = "host"
-                room.guest.ready = True
-                room.host = room.guest
+                # Immediately promote remaining guest to host!
+                promoted = room.guest
+                promoted.role = "host"
+                promoted.ready = True
+                room.host = promoted
                 room.guest = None
                 await safe_ws_send(
-                    room.host.ws,
+                    promoted.ws,
                     {
                         "type": "assigned",
                         "role": "host",
+                        "playerId": promoted.player_id,
                         "roomCode": code,
-                        "notice": "기존 방장이 나가서 방장 권한이 이전되었습니다.",
+                        "notice": f"{departed_name}님(방장)이 나가서 방장 권한이 양도되었습니다.",
                     },
+                )
+                await broadcast_chat(
+                    room,
+                    "시스템",
+                    "system",
+                    f"{departed_name}님이 퇴장해 {promoted.name}님이 새 방장이 되었습니다.",
+                    is_system=True,
                 )
                 if was_playing:
                     await safe_ws_send(
-                        room.host.ws,
-                        {"type": "opponent_left", "message": "상대 플레이어가 연결을 종료했습니다."},
+                        promoted.ws,
+                        {"type": "opponent_left", "message": "상대 플레이어가 나가서 대기실로 돌아왔습니다."},
                     )
                 await broadcast_room_state(room)
         elif room.guest is slot:
             room.guest = None
             room.phase = "lobby"
             if room.host is not None:
+                await broadcast_chat(
+                    room,
+                    "시스템",
+                    "system",
+                    f"{departed_name}님이 방에서 나갔습니다.",
+                    is_system=True,
+                )
                 if was_playing:
                     await safe_ws_send(
                         room.host.ws,
-                        {"type": "opponent_left", "message": "상대 플레이어가 연결을 종료했습니다."},
+                        {"type": "opponent_left", "message": "상대 플레이어가 나가서 대기실로 돌아왔습니다."},
                     )
                 await broadcast_room_state(room)
 
+        # Auto-delete empty room immediately!
         if room.host is None and room.guest is None:
             BATTLE_ROOMS.pop(code, None)
+            print(f"[PvP Room {code}] Empty room auto-deleted.", flush=True)
 
 
 # =============================================================================

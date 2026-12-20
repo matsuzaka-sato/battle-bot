@@ -7,10 +7,20 @@ import { DetachedLogEntry } from '../components/BattleArenaViewport';
 export type RoomRole = 'host' | 'guest';
 
 export interface RoomPlayerSlot {
+  playerId?: string;
   role: RoomRole;
   name: string;
   ready: boolean;
   blueprint: RobotCADBlueprint | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  senderName: string;
+  senderRole: 'host' | 'guest' | 'system';
+  text: string;
+  ts: number;
+  isSystem: boolean;
 }
 
 export interface RoomStatePayload {
@@ -19,6 +29,7 @@ export interface RoomStatePayload {
   matchId: number;
   host: RoomPlayerSlot | null;
   guest: RoomPlayerSlot | null;
+  chatHistory: ChatMessage[];
 }
 
 export interface OpenRoomSummary {
@@ -73,8 +84,9 @@ export interface ArenaSnapshotPacket {
 }
 
 export interface RoomClientCallbacks {
-  onAssigned?: (role: RoomRole, roomCode: string, notice?: string) => void;
+  onAssigned?: (role: RoomRole, roomCode: string, playerId: string, notice?: string) => void;
   onRoomState?: (state: RoomStatePayload) => void;
+  onChatMessage?: (message: ChatMessage) => void;
   onMatchStart?: (matchId: number) => void;
   onRematch?: (matchId: number) => void;
   onGuestInput?: (packet: GuestInputPacket) => void;
@@ -131,6 +143,7 @@ export class MultiplayerRoomClient {
   private pingTimer: number | null = null;
   private callbacks: RoomClientCallbacks = {};
   public role: RoomRole | null = null;
+  public playerId = '';
   public roomCode = '';
 
   setCallbacks(callbacks: RoomClientCallbacks) {
@@ -167,23 +180,45 @@ export class MultiplayerRoomClient {
         }
         if (t === 'assigned') {
           const assignedRole = msg.role as RoomRole;
+          const assignedPlayerId = typeof msg.playerId === 'string' ? msg.playerId : this.playerId;
           this.role = assignedRole;
+          this.playerId = assignedPlayerId;
           this.roomCode = String(msg.roomCode || cleanCode);
           this.callbacks.onAssigned?.(
             assignedRole,
             this.roomCode,
+            assignedPlayerId,
             typeof msg.notice === 'string' ? msg.notice : undefined
           );
           return;
         }
         if (t === 'room_state') {
+          const hostSlot = (msg.host as RoomPlayerSlot | null) ?? null;
+          const guestSlot = (msg.guest as RoomPlayerSlot | null) ?? null;
+          // Self-heal role from authoritative playerId in room_state so Host/Guest NEVER desync!
+          if (this.playerId) {
+            if (hostSlot?.playerId === this.playerId && this.role !== 'host') {
+              this.role = 'host';
+              this.callbacks.onAssigned?.('host', String(msg.roomCode || cleanCode), this.playerId);
+            } else if (guestSlot?.playerId === this.playerId && this.role !== 'guest') {
+              this.role = 'guest';
+              this.callbacks.onAssigned?.('guest', String(msg.roomCode || cleanCode), this.playerId);
+            }
+          }
           this.callbacks.onRoomState?.({
             roomCode: String(msg.roomCode || cleanCode),
             phase: (msg.phase === 'playing' ? 'playing' : 'lobby') as 'lobby' | 'playing',
             matchId: Number(msg.matchId || 0),
-            host: (msg.host as RoomPlayerSlot | null) ?? null,
-            guest: (msg.guest as RoomPlayerSlot | null) ?? null,
+            host: hostSlot,
+            guest: guestSlot,
+            chatHistory: Array.isArray(msg.chatHistory)
+              ? (msg.chatHistory as ChatMessage[])
+              : [],
           });
+          return;
+        }
+        if (t === 'chat_message' && msg.message && typeof msg.message === 'object') {
+          this.callbacks.onChatMessage?.(msg.message as ChatMessage);
           return;
         }
         if (t === 'match_start') {
@@ -257,6 +292,12 @@ export class MultiplayerRoomClient {
 
   backToLobby() {
     this.send({ type: 'back_to_lobby' });
+  }
+
+  sendChat(text: string) {
+    const cleaned = text.trim();
+    if (!cleaned) return;
+    this.send({ type: 'chat', text: cleaned.slice(0, 180) });
   }
 
   sendGuestInput(packet: Omit<GuestInputPacket, 'type'>) {
