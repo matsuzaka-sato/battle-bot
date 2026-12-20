@@ -66,22 +66,55 @@ export async function checkLocalVisionServerHealth(): Promise<LocalVisionHealth>
   }
 }
 
+async function normalizeImageToJpegBlob(imageDataUrl: string): Promise<Blob> {
+  if (typeof document !== 'undefined' && typeof Image !== 'undefined') {
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = reject;
+        el.src = imageDataUrl;
+      });
+      const maxDim = 1024;
+      const scale = Math.min(1, maxDim / Math.max(1, img.naturalWidth || img.width, img.naturalHeight || img.height));
+      const w = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
+      const h = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const jpegBlob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.9)
+        );
+        if (jpegBlob && jpegBlob.size > 0) return jpegBlob;
+      }
+    } catch {
+      // Fallback to raw data URL fetch below
+    }
+  }
+  const blobRes = await fetch(imageDataUrl);
+  return blobRes.blob();
+}
+
 /**
- * Pure 2-Pass Large Vision AI Photo -> Parametric CAD Blueprint request.
+ * Pure Large Vision AI Photo -> Parametric CAD Blueprint request.
  * Reads API key strictly from `.env` on the backend server (ZERO web UI key input, ZERO preset fallback!).
  */
 export async function requestPureVisionBlueprint(
   imageDataUrl: string,
   hintText = ''
 ): Promise<PureVisionBlueprintResponse> {
-  const blobRes = await fetch(imageDataUrl);
-  const blob = await blobRes.blob();
+  const blob = await normalizeImageToJpegBlob(imageDataUrl);
   const form = new FormData();
-  form.append('image', blob, 'robot.png');
+  form.append('image', blob, 'robot.jpg');
   form.append('hint_text', hintText);
 
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 150000);
+  const timer = window.setTimeout(() => controller.abort(), 140000);
   let res: Response;
   try {
     res = await fetch(`${LOCAL_VISION_SERVER_URL}/api/blueprint-from-photo`, {
@@ -89,15 +122,23 @@ export async function requestPureVisionBlueprint(
       body: form,
       signal: controller.signal,
     });
-  } catch {
+  } catch (err) {
     window.clearTimeout(timer);
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('AI 도면 설계 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.');
+    }
     throw new Error(
-      `대형 비전 AI 백엔드 서버(${LOCAL_VISION_SERVER_URL})에 연결할 수 없습니다. 서버 실행 상태를 확인해 주세요.`
+      `AI 설계 서버(${LOCAL_VISION_SERVER_URL}) 연결이 불안정하거나 응답이 끊어졌습니다. 잠시 후 다시 시도해 주세요.`
     );
   }
   window.clearTimeout(timer);
 
   if (!res.ok) {
+    if (res.status === 429) {
+      throw new Error(
+        'AI 요청이 잠시 몰렸습니다(무료 할당량 초과). 15~20초 정도 기다렸다가 다시 시도해 주세요!'
+      );
+    }
     let detail = `서버 오류 (${res.status})`;
     try {
       const errJson = (await res.json()) as { detail?: string };

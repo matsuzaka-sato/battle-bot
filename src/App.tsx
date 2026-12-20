@@ -1159,7 +1159,7 @@ export function App() {
 
                 {uploadError && (
                   <div className="bg-rose-950/70 border border-rose-600/70 rounded-xl p-2.5 text-[11px] text-rose-200 whitespace-pre-line leading-relaxed space-y-1">
-                    <div className="font-bold text-rose-300">사진을 불러오지 못했어요</div>
+                    <div className="font-bold text-rose-300">로봇 설계를 완료하지 못했어요</div>
                     <div>{uploadError}</div>
                   </div>
                 )}

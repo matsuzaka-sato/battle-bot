@@ -277,8 +277,15 @@ function sanitizeBlockList(
       : defaultCat;
     const size = parseVec3(p.size, 0.03, 2.6, [0.22, 0.18, 0.45]);
     const pos = parseVec3(p.position, -2.5, 2.5, [0, 0, 0]);
-    const rot = Array.isArray(p.rotation)
-      ? parseVec3(p.rotation, -6.3, 6.3, [0, 0, 0])
+    const rawRot = Array.isArray(p.rotation) && p.rotation.length >= 3 ? (p.rotation as unknown[]) : null;
+    const rot = rawRot
+      ? ([0, 1, 2].map((idx) => {
+          const val = rawRot[idx];
+          const raw = typeof val === 'number' && Number.isFinite(val) ? val : 0;
+          // Auto-convert DEGREES to RADIANS if an AI accidentally outputs degrees (e.g. 45, 90, -90, 180)!
+          const rad = Math.abs(raw) > 6.4 ? (raw * Math.PI) / 180 : raw;
+          return Math.max(-6.3, Math.min(6.3, rad));
+        }) as [number, number, number])
       : undefined;
     const hexColor = sanitizeHex(p.hexColor, '#64748b');
     const isEmissive = Boolean(p.isEmissive) || prim === 'neon-strip';
@@ -784,13 +791,13 @@ function repairChassisConnectivity(
     if (bestU < 0 || bestC < 0) break;
 
     const { pA: pU, pB: pC } = aabbClosestPoints(boxes[bestU], boxes[bestC]);
-    if (bestGap <= 0.18) {
-      // Gentle snap inward to seat flush against the connected armor/frame without distorting silhouette
+    if (bestGap <= 0.36) {
+      // Gentle snap inward to seat flush against the connected armor/frame without adding clutter pipes
       const dx = pC[0] - pU[0];
       const dy = pC[1] - pU[1];
       const dz = pC[2] - pU[2];
       const len = Math.hypot(dx, dy, dz);
-      const pull = len > 1e-4 ? (len + 0.025) / len : 1;
+      const pull = len > 1e-4 ? (len + 0.02) / len : 1;
       blocks[bestU].position = [
         round3(blocks[bestU].position[0] + dx * pull),
         round3(blocks[bestU].position[1] + dy * pull),
@@ -798,15 +805,15 @@ function repairChassisConnectivity(
       ];
       repairs++;
     } else {
-      // Preserve outlying part's exact silhouette AND physically bridge it with a machined steel strut!
+      // Only bridge very far detached parts (> 0.36m) with a clean slim structural tie-bar
       blocks.push(
         makeConnectingStrutBlock({
           id: `vai-auto-strut-${repairs}`,
           name: `구조 보강 연결 빔 #${repairs + 1}`,
           pA: pC,
           pB: pU,
-          radius: 0.042,
-          embedM: 0.045,
+          radius: 0.032,
+          embedM: 0.04,
           hexColor: strutHex,
           category: 'frame-chassis',
           isWeapon: false,
@@ -866,39 +873,28 @@ function connectWheelsToChassis(
       }
     }
 
-    if (minGap > 0.03) {
-      const { pA: pWheel, pB: pHull } = aabbClosestPoints(wBox, chassisBoxes[closestIdx]);
+    if (minGap > 0.04) {
+      const { pB: pHull } = aabbClosestPoints(wBox, chassisBoxes[closestIdx]);
       const yOff = -(maxWheelR - fw.radius);
-      const axleRadius = Math.max(0.044, Math.min(0.075, fw.radius * 0.14));
+      const axleRadius = Math.max(0.036, Math.min(0.056, fw.radius * 0.11));
+      // Add ONE clean horizontal steel axle connecting the wheel hub strictly into the hull side
       nextChassis.push(
         makeConnectingStrutBlock({
           id: `vai-wheel-axle-${i}`,
           name: `강화 강철 구동 액슬 샤프트 #${i + 1}`,
-          pA: [pHull[0], Math.max(chassisBoxes[closestIdx].minY + 0.04, Math.min(chassisBoxes[closestIdx].maxY - 0.04, yOff)), pHull[2]],
+          pA: [
+            pHull[0],
+            Math.max(chassisBoxes[closestIdx].minY + 0.03, Math.min(chassisBoxes[closestIdx].maxY - 0.03, yOff)),
+            pHull[2],
+          ],
           pB: [fw.x, yOff, fw.z],
           radius: axleRadius,
-          embedM: 0.055,
+          embedM: 0.05,
           hexColor: axleHex,
           category: 'suspension-wheel',
           isWeapon: false,
         })
       );
-      // If wheel hub sits vertically offset from hull surface, add a triangulated upper A-arm brace too!
-      if (Math.abs(pWheel[1] - pHull[1]) > 0.12 || minGap > 0.16) {
-        nextChassis.push(
-          makeConnectingStrutBlock({
-            id: `vai-wheel-wishbone-${i}`,
-            name: `서스펜션 스윙암 보강 링크 #${i + 1}`,
-            pA: pHull,
-            pB: [pWheel[0], yOff + fw.radius * 0.2, fw.z],
-            radius: 0.032,
-            embedM: 0.045,
-            hexColor: '#334155',
-            category: 'suspension-wheel',
-            isWeapon: false,
-          })
-        );
-      }
       repairs++;
     }
   }
@@ -1092,9 +1088,9 @@ function validateAndFixWeaponReach(
     metrics = measureWeaponReachMetrics(chassisBlocks, wheels, nextJoints, maxWheelR);
   }
 
-  // 2. Guarantee combat striking reach past the front/side chassis envelope!
-  const MIN_FORWARD_REACH = 0.36;
-  const MIN_RADIAL_REACH = 0.24;
+  // 2. Only gently nudge/extend weapon reach if it literally cannot clear the front/side chassis bumper!
+  const MIN_FORWARD_REACH = 0.28;
+  const MIN_RADIAL_REACH = 0.2;
   if (
     primaryRoot &&
     metrics.forwardProtrusion < MIN_FORWARD_REACH &&
@@ -1104,31 +1100,27 @@ function validateAndFixWeaponReach(
     const isCenteredRing = isYAxisSpin && Math.abs(primaryRoot.pivot[2]) < 0.28;
 
     if (isCenteredRing) {
-      // Full-body / ring spinner -> expand radially so outer teeth clearly extend beyond chassis & wheels!
-      const boost = clampNum(1.25 + (MIN_RADIAL_REACH - metrics.radialProtrusion) * 0.55, 1.15, 1.65, 1.3);
+      const boost = clampNum(1.16 + (MIN_RADIAL_REACH - metrics.radialProtrusion) * 0.4, 1.12, 1.45, 1.2);
       scaleJointTree(primaryRoot.id, boost);
       adjusted = true;
     } else if (primaryRoot.motion === 'swing') {
-      // Overhead hammer / hammersaw / crusher / flipper / lifter -> extend arm reach forward past front nose!
       const deficit = MIN_FORWARD_REACH + 0.08 - metrics.forwardProtrusion;
-      const curSpan = Math.max(0.6, metrics.maxWeaponSpan);
-      const stretch = clampNum(1 + deficit / curSpan, 1.12, 1.75, 1.28);
+      const curSpan = Math.max(0.65, metrics.maxWeaponSpan);
+      const stretch = clampNum(1 + deficit / curSpan, 1.1, 1.45, 1.2);
       scaleJointTree(primaryRoot.id, stretch);
-      // Also nudge pivot slightly forward if still short
       metrics = measureWeaponReachMetrics(chassisBlocks, wheels, nextJoints, maxWheelR);
       if (metrics.forwardProtrusion < MIN_FORWARD_REACH) {
-        const shiftZ = Math.min(0.45, MIN_FORWARD_REACH + 0.06 - metrics.forwardProtrusion);
+        const shiftZ = Math.min(0.32, MIN_FORWARD_REACH + 0.06 - metrics.forwardProtrusion);
         primaryRoot.pivot[2] = round3(primaryRoot.pivot[2] - shiftZ);
       }
       adjusted = true;
     } else {
-      // Front horizontal spinner, vertical drum/saw, spike, or fixed plow -> shift forward past front bumper!
-      if (isYAxisSpin && metrics.maxWeaponSpan < 1.28) {
-        scaleJointTree(primaryRoot.id, clampNum(1.34 / Math.max(0.4, metrics.maxWeaponSpan), 1.15, 1.85, 1.35));
+      if (isYAxisSpin && metrics.maxWeaponSpan < 1.15) {
+        scaleJointTree(primaryRoot.id, clampNum(1.24 / Math.max(0.4, metrics.maxWeaponSpan), 1.1, 1.55, 1.25));
         metrics = measureWeaponReachMetrics(chassisBlocks, wheels, nextJoints, maxWheelR);
       }
-      if (metrics.forwardProtrusion < MIN_FORWARD_REACH + 0.12) {
-        const shiftZ = Math.min(1.05, MIN_FORWARD_REACH + 0.14 - metrics.forwardProtrusion);
+      if (metrics.forwardProtrusion < MIN_FORWARD_REACH + 0.08) {
+        const shiftZ = Math.min(0.55, MIN_FORWARD_REACH + 0.1 - metrics.forwardProtrusion);
         primaryRoot.pivot[2] = round3(primaryRoot.pivot[2] - shiftZ);
       }
       adjusted = true;
@@ -1187,55 +1179,22 @@ function repairWeaponConnectivity(
       }
     }
 
-    if (bestGap > 0.04 && cBoxes.length > 0) {
-      const { pA: pPivot, pB: pHull } = aabbClosestPoints(pivotBox, cBoxes[bestC]);
+    if (bestGap > 0.05 && cBoxes.length > 0) {
+      const { pB: pHull } = aabbClosestPoints(pivotBox, cBoxes[bestC]);
+      // Connect floating weapon pivot with ONE clean slim steel mount boom (no clutter cubes/trusses!)
       nextChassis.push(
         makeConnectingStrutBlock({
           id: `vai-wpn-pylon-${ji}`,
-          name: `${j.name} 강화 스틸 마운트 붐`,
+          name: `${j.name} 스틸 마운트 붐`,
           pA: pHull,
           pB: j.pivot,
-          radius: 0.064,
-          embedM: 0.06,
+          radius: 0.048,
+          embedM: 0.05,
           hexColor: secondaryHex,
           category: 'frame-chassis',
           isWeapon: false,
         })
       );
-      // Add a twin triangular gusset brace when pivot extends far ahead or above the hull
-      if (bestGap > 0.22) {
-        const altHull: [number, number, number] = [
-          pHull[0] + (Math.abs(pHull[0]) < 0.1 ? 0.22 : -Math.sign(pHull[0]) * 0.16),
-          pHull[1],
-          pHull[2],
-        ];
-        nextChassis.push(
-          makeConnectingStrutBlock({
-            id: `vai-wpn-brace-${ji}`,
-            name: `${j.name} 트러스 보강 스트럿`,
-            pA: altHull,
-            pB: pPivot,
-            radius: 0.036,
-            embedM: 0.05,
-            hexColor: '#1e293b',
-            category: 'frame-chassis',
-            isWeapon: false,
-          })
-        );
-      }
-      // Solid bearing turret collar seated directly on the joint pivot
-      nextChassis.push({
-        id: `vai-wpn-bearing-${ji}`,
-        name: `${j.name} 육각 피벗 베어링 하우징`,
-        partGroup: 'chassis',
-        primitive: 'hex-prism',
-        structuralCategory: 'drive-actuator',
-        durabilityHp: calcPartHp('drive-actuator', [0.22, 0.2, 0.22], false),
-        position: [round3(j.pivot[0]), round3(j.pivot[1]), round3(j.pivot[2])],
-        size: [0.22, 0.2, 0.22],
-        hexColor: '#1e293b',
-        explodeDir: [0, 0.4, -0.4],
-      });
       repairs++;
     }
   }
@@ -1376,311 +1335,6 @@ function repairWeaponConnectivity(
   return { chassisBlocks: nextChassis, weaponJoints: nextJoints, repairs };
 }
 
-function enrichToMinimumParts(
-  chassisBlocks: ScratchBlockSpec[],
-  wheels: FreeformWheelSpec[],
-  weaponJoints: FreeformWeaponJointSpec[],
-  maxWheelR: number,
-  primaryHex: string,
-  secondaryHex: string,
-  accentHex: string
-): { chassisBlocks: ScratchBlockSpec[]; weaponJoints: FreeformWeaponJointSpec[]; added: number } {
-  const MIN_CAD_BLOCKS = 40;
-  const MIN_TOTAL_PARTS = 44;
-
-  const countWeaponParts = (joints: FreeformWeaponJointSpec[]) =>
-    joints.reduce((sum, j) => sum + j.parts.length, 0);
-
-  const nextChassis = [...chassisBlocks];
-  const nextJoints = weaponJoints.map((j) => ({ ...j, parts: [...j.parts] }));
-  let added = 0;
-
-  const needMore = () =>
-    nextChassis.length + countWeaponParts(nextJoints) < MIN_CAD_BLOCKS ||
-    nextChassis.length + wheels.length + countWeaponParts(nextJoints) < MIN_TOTAL_PARTS;
-
-  if (!needMore() || nextChassis.length === 0) {
-    return { chassisBlocks: nextChassis, weaponJoints: nextJoints, added: 0 };
-  }
-
-  // Helper that snaps any candidate detail part cleanly onto its nearest existing chassis block so it NEVER floats!
-  const addAttachedChassisDetail = (candidate: ScratchBlockSpec) => {
-    const cBoxes = nextChassis.map(measureBlockBounds);
-    const candBox = measureBlockBounds(candidate);
-    let bestIdx = 0;
-    let minGap = Infinity;
-    for (let i = 0; i < cBoxes.length; i++) {
-      const g = aabbGapDistance(candBox, cBoxes[i]);
-      if (g < minGap) {
-        minGap = g;
-        bestIdx = i;
-      }
-    }
-    if (minGap > 0.015) {
-      const { pA: pCand, pB: pHull } = aabbClosestPoints(candBox, cBoxes[bestIdx]);
-      const dx = pHull[0] - pCand[0];
-      const dy = pHull[1] - pCand[1];
-      const dz = pHull[2] - pCand[2];
-      const len = Math.hypot(dx, dy, dz);
-      const pull = len > 1e-4 ? (len + 0.025) / len : 1;
-      candidate.position = [
-        round3(candidate.position[0] + dx * pull),
-        round3(candidate.position[1] + dy * pull),
-        round3(candidate.position[2] + dz * pull),
-      ];
-    }
-    nextChassis.push(candidate);
-    added++;
-  };
-
-  const hull = aabbUnion(nextChassis.map(measureBlockBounds));
-  const hw = Math.max(0.55, (hull.maxX - hull.minX) * 0.5);
-  const hl = Math.max(0.75, (hull.maxZ - hull.minZ) * 0.5);
-  const cx = (hull.minX + hull.maxX) * 0.5;
-  const cz = (hull.minZ + hull.maxZ) * 0.5;
-  const topY = hull.maxY;
-  const botY = hull.minY;
-  const midY = (topY + botY) * 0.5;
-
-  const makeDetail = (
-    id: string,
-    name: string,
-    primitive: CADPrimitiveType,
-    cat: StructuralCategory,
-    pos: [number, number, number],
-    size: [number, number, number],
-    hexColor: string,
-    isEmissive = false,
-    rotation?: [number, number, number]
-  ): ScratchBlockSpec => ({
-    id,
-    name,
-    partGroup: isEmissive ? 'accent' : cat === 'suspension-wheel' ? 'chassis' : 'armor',
-    primitive,
-    structuralCategory: cat,
-    durabilityHp: calcPartHp(cat, size, false),
-    position: [round3(pos[0]), round3(pos[1]), round3(pos[2])],
-    size: [round3(size[0]), round3(size[1]), round3(size[2])],
-    rotation,
-    hexColor,
-    isEmissive,
-    topTaper: 0.78,
-    explodeDir: [round3(Math.sign(pos[0]) * 0.5), pos[1] >= midY ? 0.5 : -0.35, round3(pos[2] * 0.35)],
-  });
-
-  // Batch 1: 4 Corner Chamfered Bumper Gussets
-  for (const sx of [-1, 1]) {
-    for (const sz of [-1, 1]) {
-      if (!needMore()) break;
-      addAttachedChassisDetail(
-        makeDetail(
-          `vai-detail-corner-${sx > 0 ? 'r' : 'l'}-${sz > 0 ? 'b' : 'f'}`,
-          `코너 챔퍼 강화 거셋 (${sx > 0 ? '우' : '좌'}${sz > 0 ? '후' : '전'})`,
-          'chamfer-octa',
-          'steel-armor',
-          [cx + sx * (hw - 0.06), midY, cz + sz * (hl - 0.08)],
-          [0.22, Math.max(0.16, (topY - botY) * 0.52), 0.24],
-          secondaryHex
-        )
-      );
-    }
-  }
-
-  // Batch 2: Top Deck Ribbed Armor Plates & Cooling Louver Vents (4 parts)
-  for (const sx of [-1, 1]) {
-    if (!needMore()) break;
-    addAttachedChassisDetail(
-      makeDetail(
-        `vai-detail-toprib-${sx > 0 ? 'r' : 'l'}`,
-        `상부 보강 리브 장갑판 (${sx > 0 ? '우' : '좌'})`,
-        'ribbed-armor',
-        'steel-armor',
-        [cx + sx * hw * 0.42, topY - 0.01, cz - hl * 0.1],
-        [Math.max(0.24, hw * 0.42), 0.08, Math.max(0.55, hl * 0.72)],
-        primaryHex
-      )
-    );
-    if (!needMore()) break;
-    addAttachedChassisDetail(
-      makeDetail(
-        `vai-detail-vent-${sx > 0 ? 'r' : 'l'}`,
-        `모터 냉각 에어루버 벤트 (${sx > 0 ? '우' : '좌'})`,
-        'vent-grille',
-        'trim-aero',
-        [cx + sx * hw * 0.36, topY + 0.01, cz + hl * 0.42],
-        [Math.max(0.22, hw * 0.34), 0.06, Math.max(0.24, hl * 0.28)],
-        '#1e293b'
-      )
-    );
-  }
-
-  // Batch 3: Side Skirt Armor Plates & Upper Accent Light Rails (4 parts)
-  for (const sx of [-1, 1]) {
-    if (!needMore()) break;
-    addAttachedChassisDetail(
-      makeDetail(
-        `vai-detail-skirt-${sx > 0 ? 'r' : 'l'}`,
-        `측면 경사 스커트 아머 (${sx > 0 ? '우' : '좌'})`,
-        'trapezoid-prism',
-        'steel-armor',
-        [cx + sx * (hw - 0.02), midY - 0.04, cz],
-        [0.12, Math.max(0.18, (topY - botY) * 0.56), Math.max(0.7, hl * 1.1)],
-        secondaryHex
-      )
-    );
-    if (!needMore()) break;
-    addAttachedChassisDetail(
-      makeDetail(
-        `vai-detail-neon-${sx > 0 ? 'r' : 'l'}`,
-        `상부 포인트 광파이프 레일 (${sx > 0 ? '우' : '좌'})`,
-        'neon-strip',
-        'trim-aero',
-        [cx + sx * (hw * 0.78), topY - 0.02, cz],
-        [0.055, 0.045, Math.max(0.65, hl * 0.95)],
-        accentHex,
-        true
-      )
-    );
-  }
-
-  // Batch 4: Wheel Coilover Shocks + Upper Fender Guards (up to 8 parts)
-  for (let wi = 0; wi < wheels.length; wi++) {
-    const fw = wheels[wi];
-    const yOff = -(maxWheelR - fw.radius);
-    const sx = Math.sign(fw.x || 1);
-    if (needMore()) {
-      addAttachedChassisDetail(
-        makeDetail(
-          `vai-detail-coil-${wi}`,
-          `서스펜션 코일오버 쇼크 #${wi + 1}`,
-          'helical-coil',
-          'suspension-wheel',
-          [cx + sx * (hw - 0.04), yOff + fw.radius * 0.45, fw.z],
-          [0.09, 0.24, 0.09],
-          accentHex
-        )
-      );
-    }
-    if (needMore()) {
-      addAttachedChassisDetail(
-        makeDetail(
-          `vai-detail-fender-${wi}`,
-          `휠 아치 장갑 펜더 가드 #${wi + 1}`,
-          'trapezoid-prism',
-          'steel-armor',
-          [cx + sx * (hw + 0.02), Math.min(topY + 0.04, yOff + fw.radius + 0.06), fw.z],
-          [0.18, 0.08, Math.max(0.28, fw.radius * 1.05)],
-          secondaryHex
-        )
-      );
-    }
-  }
-
-  // Batch 5: Rear Exhaust Nozzles, Lower Truss Crossbeams & Hex Fastener Caps (6 parts)
-  for (const sx of [-1, 1]) {
-    if (!needMore()) break;
-    addAttachedChassisDetail(
-      makeDetail(
-        `vai-detail-exhaust-${sx > 0 ? 'r' : 'l'}`,
-        `후방 냉각 배기 노즐 (${sx > 0 ? '우' : '좌'})`,
-        'tapered-cone',
-        'trim-aero',
-        [cx + sx * hw * 0.45, midY + 0.05, hull.maxZ - 0.02],
-        [0.14, 0.14, 0.18],
-        '#475569'
-      )
-    );
-  }
-  for (const sz of [-0.48, 0.48]) {
-    if (!needMore()) break;
-    addAttachedChassisDetail(
-      makeDetail(
-        `vai-detail-crossbeam-${sz > 0 ? 'r' : 'f'}`,
-        `하부 프레임 트러스 크로스빔 (${sz > 0 ? '후' : '전'})`,
-        'truss-plate',
-        'frame-chassis',
-        [cx, botY + 0.05, cz + sz * hl],
-        [Math.max(0.7, hw * 1.45), 0.08, 0.16],
-        '#1e293b'
-      )
-    );
-  }
-  for (const sx of [-1, 1]) {
-    if (!needMore()) break;
-    addAttachedChassisDetail(
-      makeDetail(
-        `vai-detail-boltcap-${sx > 0 ? 'r' : 'l'}`,
-        `상부 장갑 육각 락볼트 허브 (${sx > 0 ? '우' : '좌'})`,
-        'hex-prism',
-        'frame-chassis',
-        [cx + sx * hw * 0.56, topY - 0.01, cz - hl * 0.48],
-        [0.13, 0.09, 0.13],
-        '#94a3b8'
-      )
-    );
-  }
-
-  // Batch 6: Weapon Drive Sprocket & Bearing Collar on Root Weapon Joint (2 parts)
-  const rootWpn = nextJoints.find((j) => !j.parentId || j.parentId === 'chassis');
-  if (rootWpn && needMore()) {
-    rootWpn.parts.push({
-      id: 'vai-detail-wpn-gear',
-      name: `${rootWpn.name} 구동 스퍼 기어 스프로킷`,
-      partGroup: 'weapon',
-      primitive: 'gear-cog',
-      structuralCategory: 'drive-actuator',
-      durabilityHp: calcPartHp('drive-actuator', [0.09, 0.28, 0.28], true),
-      position: [0.08, 0, 0],
-      size: [0.09, 0.28, 0.28],
-      hexColor: '#94a3b8',
-      explodeDir: [0.35, 0.35, -0.35],
-    });
-    added++;
-  }
-  if (rootWpn && needMore()) {
-    rootWpn.parts.push({
-      id: 'vai-detail-wpn-collar',
-      name: `${rootWpn.name} 피벗 강화 토러스 칼라`,
-      partGroup: 'weapon',
-      primitive: 'torus-ring',
-      structuralCategory: 'drive-actuator',
-      durabilityHp: calcPartHp('drive-actuator', [0.07, 0.26, 0.26], true),
-      position: [0, 0, 0],
-      size: [0.07, 0.26, 0.26],
-      hexColor: accentHex,
-      isEmissive: true,
-      explodeDir: [0, 0.4, -0.4],
-    });
-    added++;
-  }
-
-  // Batch 7: Additional Symmetric Armored Gusset Ribs along Sides & Deck until >= 40 CAD parts guaranteed!
-  let ribStep = 0;
-  while (needMore() && ribStep < 14) {
-    const t = -0.68 + ((ribStep % 7) / 6) * 1.36;
-    const isTop = ribStep >= 7;
-    for (const sx of [-1, 1]) {
-      if (!needMore()) break;
-      addAttachedChassisDetail(
-        makeDetail(
-          `vai-detail-stiffener-${ribStep}-${sx > 0 ? 'r' : 'l'}`,
-          isTop ? `상부 갑판 보강 플레이트 #${ribStep + 1}` : `측면 볼트온 보강 리브 #${ribStep + 1}`,
-          ribStep % 2 === 0 ? 'chamfer-octa' : 'fin-blade',
-          'steel-armor',
-          isTop
-            ? [cx + sx * hw * 0.25, topY - 0.01, cz + t * hl * 0.72]
-            : [cx + sx * (hw - 0.03), midY + 0.06, cz + t * hl * 0.78],
-          isTop ? [0.18, 0.07, 0.2] : [0.09, 0.14, 0.18],
-          ribStep % 3 === 0 ? accentHex : secondaryHex
-        )
-      );
-    }
-    ribStep++;
-  }
-
-  return { chassisBlocks: nextChassis, weaponJoints: nextJoints, added };
-}
-
 /**
  * Pure read-only 3D engineering auditor for any Vision AI Freeform CAD robot.
  * Checks: (1) Arena standard size, (2) 0 floating chassis/wheel/joint/weapon parts,
@@ -1759,15 +1413,15 @@ export function auditFreeformAssembly(
   const overallLengthM = round3(reach.hullBox.maxZ - reach.hullBox.minZ);
   const overallHeightM = round3(reach.hullBox.maxY - reach.hullBox.minY);
   const sizeOk =
-    overallWidthM >= 1.4 &&
+    overallWidthM >= 1.35 &&
     overallWidthM <= 3.2 &&
-    overallLengthM >= 1.55 &&
+    overallLengthM >= 1.35 &&
     overallLengthM <= 3.1 &&
     overallHeightM >= 0.4;
   const weaponReachOk =
     data.weaponJoints.length === 0 ||
-    reach.forwardProtrusion >= 0.32 ||
-    reach.radialProtrusion >= 0.2;
+    reach.forwardProtrusion >= 0.28 ||
+    reach.radialProtrusion >= 0.18;
 
   return {
     totalParts: data.chassisBlocks.length + data.wheels.length + weaponParts,
@@ -1925,6 +1579,23 @@ export function parseVisionCADJson(rawText: string, modelUsed: string): VisionFr
         ? (j.motion as FreeformJointMotion)
         : 'swing';
       const parts = sanitizeBlockList(j.parts, 'weapon', 'drive-actuator', `vai-j${ji}-p`, true);
+      const axis = parseVec3(j.axis, -1, 1, [1, 0, 0]);
+      // Fix common AI orientation slip: horizontal Y-axis spinner 'blade' accidentally given vertical [0.2, 1.8, 0.05] size!
+      const isYSpin = motion === 'spin' && Math.abs(axis[1]) >= 0.7;
+      const fixedParts = isYSpin
+        ? parts.map((pt) => {
+            if (pt.primitive === 'blade' && pt.size[1] > pt.size[0] * 1.8 && pt.size[1] > 0.5) {
+              const barLen = pt.size[1];
+              const barThick = Math.max(0.05, Math.min(0.14, pt.size[2] < pt.size[0] ? pt.size[2] : pt.size[0]));
+              const barChord = Math.max(0.16, Math.min(0.35, Math.max(pt.size[0], pt.size[2])));
+              return {
+                ...pt,
+                size: [round3(barLen), round3(barThick), round3(barChord)] as [number, number, number],
+              };
+            }
+            return pt;
+          })
+        : parts;
       const lim =
         Array.isArray(j.limits) && j.limits.length >= 2
           ? ([
@@ -1938,12 +1609,12 @@ export function parseVisionCADJson(rawText: string, modelUsed: string): VisionFr
         parentId: typeof j.parentId === 'string' && j.parentId.trim() ? j.parentId.trim() : 'chassis',
         motion,
         pivot: parseVec3(j.pivot, -2.5, 2.5, [0, 0.35, -0.4]),
-        axis: parseVec3(j.axis, -1, 1, [1, 0, 0]),
+        axis,
         speed: clampNum(j.speed, -60, 60, motion === 'spin' ? 44 : motion === 'slide' ? 0.5 : 13),
         limits: lim,
         restAngle: clampNum(j.restAngle, -2.4, 2.4, 0),
         strikeDir: j.strikeDir === -1 ? -1 : 1,
-        parts,
+        parts: fixedParts,
       });
     }
   }
@@ -2134,10 +1805,9 @@ export function parseVisionCADJson(rawText: string, modelUsed: string): VisionFr
     ];
   }
 
-  // 5. FULL 3D ENGINEERING VERIFICATION & AUTO-REPAIR PIPELINE:
-  //    (a) Zero floating chassis blocks, (b) Solid wheel-to-chassis axles,
-  //    (c) Combat-effective weapon reach & size, (d) Zero floating weapon pivots/parts,
-  //    (e) Minimum 40+ connected industrial CAD parts!
+  // 5. PHOTO-PRESERVING 3D ENGINEERING VERIFICATION & GENTLE AUTO-REPAIR:
+  //    Preserves 100% of the Vision AI's real photo silhouette (NO fake neon/exhaust/fender clutter!).
+  //    Only fixes real structural breaks: floating parts, detached wheel axles, or buried weapons.
   const finalMaxWheelR =
     wheels.length > 0 ? Math.max(...wheels.map((w) => w.radius)) : 0.4;
   let totalConnectivityRepairs = 0;
@@ -2169,41 +1839,6 @@ export function parseVisionCADJson(rawText: string, modelUsed: string): VisionFr
   weaponJoints = wpnConn.weaponJoints;
   totalConnectivityRepairs += wpnConn.repairs;
 
-  const enrichRes = enrichToMinimumParts(
-    chassisBlocks,
-    wheels,
-    weaponJoints,
-    finalMaxWheelR,
-    primaryHex,
-    secondaryHex,
-    accentHex
-  );
-  chassisBlocks = enrichRes.chassisBlocks;
-  weaponJoints = enrichRes.weaponJoints;
-
-  // Re-verify weapon reach against the FINAL enriched hull & bumpers, then re-verify connectivity -> 0 floating parts!
-  const wpnReachRes2 = validateAndFixWeaponReach(
-    chassisBlocks,
-    wheels,
-    weaponJoints,
-    finalMaxWheelR
-  );
-  weaponJoints = wpnReachRes2.weaponJoints;
-  const weaponReachAdjusted = wpnReachRes.adjusted || wpnReachRes2.adjusted;
-
-  if (wpnReachRes2.adjusted) {
-    const wpnConn2 = repairWeaponConnectivity(
-      chassisBlocks,
-      weaponJoints,
-      secondaryHex,
-      accentHex
-    );
-    chassisBlocks = wpnConn2.chassisBlocks;
-    weaponJoints = wpnConn2.weaponJoints;
-    totalConnectivityRepairs += wpnConn2.repairs;
-  }
-
-  // Final connectivity verification pass after detail enrichment -> guarantees 0 floating parts!
   const chConn2 = repairChassisConnectivity(chassisBlocks, secondaryHex);
   chassisBlocks = chConn2.blocks;
   totalConnectivityRepairs += chConn2.repairs;
@@ -2219,8 +1854,8 @@ export function parseVisionCADJson(rawText: string, modelUsed: string): VisionFr
     },
     {
       connectivityRepairs: totalConnectivityRepairs,
-      weaponReachAdjusted,
-      enrichedPartsAdded: enrichRes.added,
+      weaponReachAdjusted: wpnReachRes.adjusted,
+      enrichedPartsAdded: 0,
     }
   );
 

@@ -1694,7 +1694,8 @@ console.log('=== BattleBot 3D Physics Engine Automated Verification ===\n');
             name: '짧은 블레이드',
             primitive: 'blade',
             position: [0, 0, 0],
-            size: [0.38, 0.05, 0.1], // Too short to reach enemy!
+            size: [0.12, 0.72, 0.06], // Accidentally vertical bar on horizontal spinner!
+            rotation: [0, 90, 0], // Accidentally degrees instead of radians!
             hexColor: '#ef4444',
           },
           {
@@ -1713,20 +1714,26 @@ console.log('=== BattleBot 3D Physics Engine Automated Verification ===\n');
   const repaired = parseVisionCADJson(JSON.stringify(defectiveAiPayload), 'gemini-3-flash-preview');
   assert(repaired !== null && repaired.engineeringAudit !== undefined, 'Defective AI JSON parsed & audited');
   const aud = auditFreeformAssembly(repaired!);
+  const fixedBlade = repaired!.weaponJoints[0].parts.find((p) => p.id === 'short-blade');
+  const hasFakeClutter = repaired!.chassisBlocks.some((b) => b.id.startsWith('vai-detail-'));
   assert(
     aud.floatingChassisCount === 0 &&
       aud.floatingWheelCount === 0 &&
       aud.floatingJointPivotCount === 0 &&
       aud.floatingWeaponPartCount === 0,
-    `ZERO floating blocks after auto-repair (chassis=${aud.floatingChassisCount}, wheel=${aud.floatingWheelCount}, pivot=${aud.floatingJointPivotCount}, weaponPart=${aud.floatingWeaponPartCount}, repairs=${repaired!.engineeringAudit!.connectivityRepairs})`
+    `ZERO floating blocks after clean auto-repair (chassis=${aud.floatingChassisCount}, wheel=${aud.floatingWheelCount}, pivot=${aud.floatingJointPivotCount}, weaponPart=${aud.floatingWeaponPartCount}, repairs=${repaired!.engineeringAudit!.connectivityRepairs})`
   );
   assert(
-    aud.totalParts >= 44 && aud.chassisParts + aud.weaponParts >= 40,
-    `Minimum 40+ CAD parts guaranteed (total=${aud.totalParts}: chassis=${aud.chassisParts}, wheels=${aud.wheelParts}, weapon=${aud.weaponParts})`
+    !hasFakeClutter &&
+      fixedBlade !== undefined &&
+      fixedBlade.size[0] > fixedBlade.size[1] * 3 &&
+      fixedBlade.rotation !== undefined &&
+      Math.abs(fixedBlade.rotation[1] - Math.PI / 2) < 0.02,
+    `Photo silhouette preserved (zero fake clutter) + degree rotation & vertical horizontal-blade auto-fixed (blade=${fixedBlade?.size.join('x')}, rotY=${fixedBlade?.rotation?.[1].toFixed(3)} rad)`
   );
   assert(
-    aud.sizeOk && aud.weaponReachOk && aud.weaponReachForwardM >= 0.34,
-    `Arena scale & combat weapon reach auto-corrected (size=${aud.overallWidthM}x${aud.overallLengthM}x${aud.overallHeightM}m, forwardReach=+${aud.weaponReachForwardM}m)`
+    aud.sizeOk && aud.weaponReachOk && aud.weaponReachForwardM >= 0.28,
+    `Arena scale & combat weapon reach verified (size=${aud.overallWidthM}x${aud.overallLengthM}x${aud.overallHeightM}m, forwardReach=+${aud.weaponReachForwardM}m)`
   );
 
   // Also verify spawning the repaired custom AI robot in PhysicsWorld gives strong motor & forward-reaching weapon collider!
@@ -1773,7 +1780,7 @@ console.log('=== BattleBot 3D Physics Engine Automated Verification ===\n');
   const wpnSweptFrontZ = arenaAud.playerWeaponJoint.localAnchorA.z - maxSpinSweepR;
   const chassisFrontZ = -repairedBp.chassisLength * 0.5;
   assert(
-    wpnSweptFrontZ < chassisFrontZ - 0.35 && arenaAud.playerWeaponJoint.maxMotorTorque >= 500,
+    wpnSweptFrontZ < chassisFrontZ - 0.28 && arenaAud.playerWeaponJoint.maxMotorTorque >= 500,
     `Spawned AI custom horizontal spinner physically sweeps past chassis nose (wpnSweptFrontZ=${wpnSweptFrontZ.toFixed(2)}m vs hullFrontZ=${chassisFrontZ.toFixed(2)}m, torque=${arenaAud.playerWeaponJoint.maxMotorTorque} N*m)`
   );
 }

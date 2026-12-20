@@ -15,6 +15,7 @@ BattleBot Pure 2-Pass Large Vision AI Parametric CAD Blueprint Server
 import base64
 import io
 import json
+import math
 import os
 import random
 import re
@@ -76,75 +77,45 @@ def read_env_config() -> Tuple[Optional[str], Optional[str], Optional[str]]:
     return None, None, None
 
 
-PASS1_ANALYSIS_PROMPT = """You are a senior BattleBots mechanical engineer.
-Carefully inspect the uploaded robot photo from scratch. Do NOT map it to any fixed preset!
-Write a thorough, concrete mechanical engineering analysis of ONLY what is actually visible in the photo:
-1. Overall silhouette & Arena Heavyweight dimensions (width ~1.6-1.9m, height ~0.55-0.80m, length ~2.0-2.35m; front slope, rear height, ground clearance).
-2. Chassis & armor breakdown (exact panel shapes, angles, wedges, pontoons, rollcage, vents, fins, wheel guards, axle mounts, fasteners, colors & hex estimates, surface finish — aim for 40+ rich modular parts).
-3. Mobility system (exact count, position, diameter, width, axle attachment points connecting each wheel solidly into the chassis, and type of wheels/tracks/skid rollers).
-4. Weapon & secondary mechanisms (exact attachment pylon/turret anchored solidly onto the chassis, kinematic degrees of freedom, exact striking reach beyond the front/side hull so the weapon clearly contacts enemy robots before the chassis does, shapes, tooth count, arm curve).
-5. Structural connectivity check (confirm zero floating/disconnected blocks: every armor plate, fender, axle, weapon turret, and blade/tooth must physically join its parent structure).
-6. Color & accent map (exact primary, secondary, accent hex colors and where each color sits on the robot).
+UNIFIED_CAD_BLUEPRINT_PROMPT = """You are a world-class BattleBots 3D CAD Mechanical Engineer.
+Carefully inspect the uploaded robot photo from scratch. NEVER force it into a preset template!
+Output ONE strict, valid JSON object (no markdown fences) that FIRST writes your thorough engineering analysis in "engineeringAnalysis" and THEN builds a COMPLETE, PHOTO-FAITHFUL 40~58 part 3D CAD Blueprint!
 
-Also include a concise 5-bullet Korean summary at the end starting with "KOREAN_CHECKLIST:".
-Be geometrically precise — Pass 2 will turn your exact analysis into a complete 40+ part 3D CAD Blueprint JSON."""
-
-
-PASS2_BLUEPRINT_PROMPT = """You are a master 3D CAD Blueprint Compiler for BattleBots.
-Using BOTH the photo AND the Pass 1 Mechanical Engineering Analysis below, generate a COMPLETE, ZERO-PRESET, HIGH-DETAIL 3D CAD Blueprint JSON!
-
-CRITICAL ENGINEERING RULES (MANDATORY — EVERY ROBOT IS AUDITED BY A 3D CAD VALIDATOR!):
-1. MINIMUM 40+ REAL 3D PARTS:
-   - DO NOT simplify into 10-20 boring boxes! Build a rich, sleek, realistic 42~68 part industrial BattleBot matching the photo's EXACT geometry, proportions, weapon, wheels, and colors!
-   - Remember: a part with "mirrorX": true counts as 2 symmetric parts (left & right). Aim for 24~36 entries in "chassisBlocks" (yielding ~35~50 chassis parts after mirrorX) PLUS 4+ wheels PLUS 10~20 weapon parts -> 45~68 total parts!
-   - Include authentic BattleBot engineering details: main sculpted hull, lower skid plate, front sloped armor/wedge, left/right armored pontoons, wheel fenders/guards, heavy axle housings, suspension coils/struts, top deck plates, cooling louver vents, corner bumper gussets, rollcage/ribs, rear exhausts, and accent light strips.
-2. ZERO FLOATING / DISCONNECTED BLOCKS (100% STRUCTURAL CONNECTIVITY!):
-   - EVERY block in "chassisBlocks[]" MUST physically touch or slightly overlap (by 0.02~0.08m) the main hull or an adjacent connected block. NEVER place any block floating in mid-air!
-   - EVERY wheel in "wheels[]" MUST be physically bridged to the chassis side wall by an axle cylinder / suspension strut block.
-   - EVERY root weapon joint's "pivot" MUST sit directly on/inside a steel mounting turret, bulkhead, or forward boom attached to the chassis (NEVER floating in empty space!).
-   - EVERY part in "weaponJoints[].parts[]" MUST connect continuously back to the joint's local origin [0, 0, 0] (pivot hub -> arm/disc -> outer blades/teeth). NEVER leave teeth or heads floating detached from the arm or disc!
-3. COMBAT-EFFECTIVE WEAPON REACH & PROPORTION:
-   - The weapon MUST protrude cleanly BEYOND the chassis outer armor & front bumper so it strikes enemy robots BEFORE the chassis collides!
-   - Front spinners / drums / saws / lifters / spikes: weapon striking edge must extend at least +0.38m~0.65m ahead of the front chassis wall (to z <= -(chassisLength/2 + 0.38m))!
-   - Overhead hammers / hammersaws / crushers: swinging arm length must be >= 1.35m so at full downward swing the striking head reaches >= 0.45m past the front nose and down to enemy hull height (y ≈ 0.0~0.25m)!
-   - Full-body / ring spinners: outer teeth radius must exceed chassis & wheel outer radius by >= 0.22m!
-   - Weapon parts must stay above the arena floor (y > -maxWheelRadius + 0.05) at rest/spin so they do not dig into the floor.
-4. TRUE PARAMETRIC CAD PRIMITIVES (mix 10+ primitive types for crisp industrial realism):
-  1. "extrude-polygon": custom 2D vertex polygon extruded in 3D with CNC bevels!
-     Fields: "polygon2d": [[u0,v0],[u1,v1],...] (4~12 vertices in local meters, CCW),
-             "polygonPlane": "yz" (u=-Z forward, v=+Y up -> BEST for custom side-profile chassis hull, sloped pontoons, custom blades/axes/beaks!) | "xz" (u=X, v=-Z -> BEST for top-view wedges/shields/wings!) | "xy" (u=X, v=Y),
-             "extrudeDepth": thickness in meters.
-  2. "tube-path": custom 3D curved pipe/arm/rollcage/claw spine!
-     Fields: "tubePath": [[x0,y0,z0],[x1,y1,z1],...] (3~6 3D points relative to part position), "tubeRadius": radius in meters (0.02~0.09).
-  3. "toothed-disc": custom circular saw blade, flywheel, gear, or 360° toothed spinner!
-     Fields: "discRadius": radius (m), "toothCount": 6~24, "toothDepth": 0.04~0.16, "cutoutCount": 0~6, "size": [thickness, diameter, diameter].
-  4. Standard industrial CAD primitives (use exact "size": [sx, sy, sz], "position": [x,y,z], "rotation": [rx,ry,rz]):
-     "chamfer-octa", "trapezoid-prism", "wedge", "truss-plate", "hex-prism", "helical-coil",
-     "capsule-tank", "tapered-cone", "torus-ring", "cylinder", "piston", "blade", "drum-tooth",
-     "neon-strip", "vent-grille", "fin-blade", "gear-cog", "ribbed-armor", "armored-dome", "lattice-cage", "chain-belt".
-
-COORDINATE SYSTEM (METERS — MATCH ARENA HEAVYWEIGHT SCALE STRICTLY!):
-- Front of robot faces -Z, Rear faces +Z, Up is +Y, Right is +X, Left is -X.
-- y = 0 is the MAIN WHEEL AXLE HEIGHT. The arena floor is at y = -maxWheelRadius.
-- Keep the lowest chassis skid plate at y = -maxWheelRadius + 0.09 (clears the floor cleanly!).
-- REQUIRED FULL-SIZE ARENA SCALE (match our built-in robots so it NEVER looks small!):
-  * chassisWidth: 1.60~1.88m (x from -0.92 to +0.92; with outer wheels spanning x = ±1.05~1.22m -> total width ~2.35m)
-  * chassisLength: 2.05~2.32m (z from -1.16 to +1.16; with front wedge/weapon reaching z ≈ -1.55m~-1.75m)
-  * chassisHeight: 0.55~0.78m
-  * Main combat wheels: radius 0.38~0.48m, width 0.28~0.38m
-- Every wheel in "wheels[]" is automatically grounded so its bottom touches the arena floor (y = -maxWheelRadius) regardless of its individual radius!
+CRITICAL QUALITY & ENGINEERING RULES:
+1. 100% PHOTO FIDELITY (LOOK EXACTLY LIKE THE PHOTO!):
+   - Match the uploaded photo's EXACT silhouette, sloped armor angles, wheel count/size/placement, weapon type/shape, and exact hex colors.
+   - NEVER add random decorations, neon strips, or pipes that are NOT visible in the photo!
+2. 40~58 PHOTO-FAITHFUL 3D PARTS (USE "mirrorX": true SMARTLY!):
+   - Using "mirrorX": true on symmetric left/right parts (with x > 0) AUTOMATICALLY creates both left and right parts from ONE JSON entry!
+   - So write ~18~26 well-crafted entries in "chassisBlocks" (with ~14 using mirrorX:true -> yields 32~42 chassis parts!), plus 2~3 wheel entries (with mirrorX:true -> 4 wheels), plus 8~16 weapon parts -> **44~60 total real 3D parts** with clean, compact JSON!
+   - Include authentic structures visible in the photo: sculpted main hull ("extrude-polygon"), lower skid plate, sloped front/side armor plates, beveled panel seams, recessed frame ribs, horizontal steel wheel axles, suspension mounts, weapon turret/pylon, and detailed multi-part weapon blades/arms/teeth.
+3. ZERO FLOATING BLOCKS (100% SOLIDLY CONNECTED!):
+   - Every chassis block MUST touch or slightly overlap (0.02~0.08m) the main hull or an adjacent connected block.
+   - Every wheel MUST have a clean horizontal steel axle connecting its hub directly into the chassis side wall.
+   - Every root weapon joint's "pivot" MUST sit solidly on a chassis mount/pylon, and every part in "weaponJoints[].parts[]" MUST connect continuously back to [0, 0, 0].
+4. COMBAT-EFFECTIVE WEAPON REACH:
+   - The weapon's striking edge/tip MUST protrude cleanly beyond the front/side chassis bumper (at least +0.35m ahead of the front hull, or +0.25m radially for 360° ring spinners) so it physically hits opponent robots!
+   - Keep weapon parts above the arena floor (y > -maxWheelRadius + 0.05) at rest/spin.
+5. EXACT COORDINATE & PRIMITIVE RULES (RADIANS ONLY — NEVER DEGREES!):
+   - Front faces -Z, Rear faces +Z, Up is +Y, Right is +X, Left is -X.
+   - y = 0 is the MAIN WHEEL AXLE HEIGHT. Arena floor is at y = -maxWheelRadius.
+   - REQUIRED FULL-SIZE ARENA SCALE: chassisWidth 1.60~1.88m, chassisLength 2.05~2.32m, chassisHeight 0.55~0.78m, wheels radius 0.38~0.48m, width 0.28~0.38m.
+   - ALL "rotation": [rx, ry, rz] values MUST be in RADIANS (e.g. 90 deg = 1.5708, NEVER write 90!).
+   - IMPORTANT PRIMITIVE AXES:
+     * "extrude-polygon": "polygon2d": [[u0,v0],...] (4~10 vertices), "polygonPlane": "yz" (u=-Z forward, v=+Y up) | "xz" (u=X, v=-Z) | "xy" (u=X, v=Y), "extrudeDepth": thickness (m).
+     * "tube-path": "tubePath": [[x0,y0,z0],...] (3~5 points), "tubeRadius": 0.025~0.08.
+     * "toothed-disc": "discRadius": radius (m), "toothCount": 8~22, "toothDepth": 0.04~0.14, "cutoutCount": 0~5, "size": [thickness_X, diameter_Y, diameter_Z].
+     * "blade": horizontal chamfered spinner bar with "size": [BAR_LENGTH_X, THICKNESS_Y, CHORD_WIDTH_Z] (e.g. [1.55, 0.08, 0.22] for a wide horizontal spinner!).
+     * "cylinder" / "hex-prism": aligned along Y by default; rotate z by 1.5708 for horizontal X axles!
+     * Other primitives: "chamfer-octa", "trapezoid-prism", "wedge", "truss-plate", "helical-coil", "capsule-tank", "tapered-cone", "torus-ring", "piston", "drum-tooth", "neon-strip", "vent-grille", "fin-blade", "gear-cog", "ribbed-armor", "armored-dome", "lattice-cage", "chain-belt".
 
 KINEMATIC WEAPON JOINTS ("weaponJoints[]"):
-- Build EVERY moving mechanism in the photo with real joints!
-- "parentId": "chassis" for root joints, OR another joint's "id" for 2-DOF / 3-DOF compound chains!
-  (Example: Overhead Hammersaw -> Joint 1 id="arm" parentId="chassis" motion="swing" axis=[1,0,0] strikeDir=-1 limits=[-0.55,1.55] restAngle=0.7; Joint 2 id="saw" parentId="arm" motion="spin" pivot=[0,0.05,-1.50] axis=[1,0,0] speed=48 with a "toothed-disc" part!)
-  (Example: Horizontal Spinner -> Joint 1 id="spinner" parentId="chassis" motion="spin" pivot=[0,0.04,-1.38] axis=[0,1,0] speed=58 with hex hub + long blade bar (length >= 1.5m) + tip teeth, mounted on a forward chassis boom!)
-  (Example: Dual Pincers -> Left joint & Right joint both parentId="chassis" motion="swing" axis=[0,1,0] opposite strikeDir!)
-  (Example: Multi-weapon -> Add 2+ independent joints!)
-- Each joint's "parts[]" coordinates are LOCAL relative to that joint's "pivot"!
+- "parentId": "chassis" for root joints, OR another joint's "id" for 2-DOF chains (e.g. swinging arm + spinning saw tip!).
+- Each joint's "parts[]" coordinates are LOCAL relative to that joint's "pivot".
 
-RETURN STRICT VALID JSON ONLY (no markdown fences, no commentary):
+RETURN STRICT VALID JSON ONLY:
 {
+  "engineeringAnalysis": "Concise Korean+English mechanical analysis of the photo's silhouette, armor panels, wheels, weapon mechanism, reach, and colors (6~10 lines).",
   "robotName": "COOL UPPERCASE NAME",
   "notes": "한 줄 한국어 설계 요약",
   "primaryHex": "#rrggbb",
@@ -215,17 +186,18 @@ def call_large_vision_ai(
     image_b64: str,
     prompt_text: str,
     json_mode: bool = False,
-    max_tokens: int = 16384,
-) -> str:
+    max_tokens: int = 24576,
+) -> Tuple[str, str]:
     if provider == "gemini":
+        # Prefer strong Gemini 3 Flash FIRST (with one 2.5s retry on transient 429/503 before falling back to 3.5/3.7/3.6 -> lite!)
         fallback_models = [
             model,
             "gemini-3-flash-preview",
-            "gemini-3.6-flash",
             "gemini-3.5-flash",
+            "gemini-3.7-flash",
+            "gemini-3.6-flash",
             "gemini-3.1-flash-lite-preview",
         ]
-        # Deduplicate while preserving priority order
         candidates_models: List[str] = []
         for m in fallback_models:
             if m and m not in candidates_models:
@@ -252,45 +224,67 @@ def call_large_vision_ai(
         }
 
         last_err = "Gemini API 호출 실패"
-        for try_model in candidates_models:
-            url = (
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{try_model}:generateContent?key={api_key}"
-            )
-            try:
-                res = requests.post(url, json=payload, timeout=75)
-            except requests.RequestException as exc:
-                last_err = f"{try_model} 연결/타임아웃 오류: {exc}"
-                print(f"[PureCAD] {last_err}", flush=True)
-                continue
-
-            if res.status_code in (404, 429, 500, 502, 503, 504):
-                last_err = f"{try_model} 오류 ({res.status_code}): {res.text[:200]}"
-                continue
-            if not res.ok:
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Gemini API 오류 ({res.status_code}): {res.text[:240]}",
+        saw_rate_limit = False
+        for idx, try_model in enumerate(candidates_models):
+            # Retry primary model once after brief backoff on 429/503 so we don't prematurely fall back to lite!
+            attempts = 2 if idx == 0 else 1
+            for attempt in range(attempts):
+                url = (
+                    f"https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{try_model}:generateContent?key={api_key}"
                 )
+                try:
+                    res = requests.post(url, json=payload, timeout=75)
+                except requests.RequestException as exc:
+                    last_err = f"{try_model} 연결/타임아웃 오류: {exc}"
+                    print(f"[PureCAD] {last_err}", flush=True)
+                    break
 
-            data = res.json()
-            parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-            # Exclude internal thinking tokens ("thought": True) so JSON stays 100% pure!
-            answer_parts = [
-                p.get("text", "")
-                for p in parts
-                if isinstance(p, dict) and not p.get("thought") and isinstance(p.get("text"), str)
-            ]
-            text = "".join(answer_parts).strip()
-            if not text:
-                # Fallback if all parts lacked text flag
-                text = "".join(
-                    p.get("text", "") for p in parts if isinstance(p, dict)
-                ).strip()
-            if text:
-                return text
-            last_err = f"{try_model}가 빈 응답을 반환했습니다."
+                if res.status_code == 429:
+                    saw_rate_limit = True
+                    last_err = f"{try_model} 할당량 초과 (429)"
+                    print(f"[PureCAD] {last_err} (attempt {attempt + 1}/{attempts})", flush=True)
+                    if attempt + 1 < attempts:
+                        time.sleep(3.0)
+                        continue
+                    break
 
+                if res.status_code in (404, 500, 502, 503, 504):
+                    last_err = f"{try_model} 오류 ({res.status_code}): {res.text[:160]}"
+                    print(f"[PureCAD] {last_err}", flush=True)
+                    if res.status_code == 503 and attempt + 1 < attempts:
+                        time.sleep(2.0)
+                        continue
+                    break
+
+                if not res.ok:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"Gemini API 오류 ({res.status_code}): {res.text[:240]}",
+                    )
+
+                data = res.json()
+                parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                answer_parts = [
+                    p.get("text", "")
+                    for p in parts
+                    if isinstance(p, dict) and not p.get("thought") and isinstance(p.get("text"), str)
+                ]
+                text = "".join(answer_parts).strip()
+                if not text:
+                    text = "".join(
+                        p.get("text", "") for p in parts if isinstance(p, dict)
+                    ).strip()
+                if text:
+                    return text, try_model
+                last_err = f"{try_model}가 빈 응답을 반환했습니다."
+                break
+
+        if saw_rate_limit:
+            raise HTTPException(
+                status_code=429,
+                detail="Gemini AI 요청이 잠시 몰려 무료 할당량을 초과했습니다. 15~20초 뒤 다시 시도해 주세요!",
+            )
         raise HTTPException(status_code=502, detail=last_err)
 
     endpoint = (
@@ -336,17 +330,50 @@ def call_large_vision_ai(
     text = data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
     if not text:
         raise HTTPException(status_code=502, detail=f"{provider}가 빈 응답을 반환했습니다.")
-    return text
+    return text, model
 
 
 def extract_json_object(raw_text: str) -> Dict[str, Any]:
     cleaned = re.sub(r"^```(?:json)?\s*", "", raw_text, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s*```$", "", cleaned).strip()
     start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start < 0 or end <= start:
+    if start < 0:
         raise ValueError(f"JSON 객체를 찾을 수 없습니다: {raw_text[:200]}")
-    return json.loads(cleaned[start : end + 1])
+    end = cleaned.rfind("}")
+    candidate = cleaned[start : end + 1] if end > start else cleaned[start:]
+    # Strip trailing commas before ] or }
+    candidate = re.sub(r",\s*([}\]])", r"\1", candidate)
+    try:
+        return json.loads(candidate)
+    except json.JSONDecodeError:
+        # Attempt gentle recovery if JSON was truncated near the tail
+        repaired = candidate
+        in_str = False
+        esc = False
+        stack: List[str] = []
+        for ch in repaired:
+            if esc:
+                esc = False
+                continue
+            if ch == "\\":
+                esc = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                continue
+            if not in_str:
+                if ch == "{":
+                    stack.append("}")
+                elif ch == "[":
+                    stack.append("]")
+                elif ch in ("}", "]") and stack and stack[-1] == ch:
+                    stack.pop()
+        if in_str:
+            repaired += '"'
+        repaired = re.sub(r",\s*$", "", repaired)
+        repaired += "".join(reversed(stack))
+        repaired = re.sub(r",\s*([}\]])", r"\1", repaired)
+        return json.loads(repaired)
 
 
 @app.get("/health")
@@ -361,6 +388,250 @@ def health():
         "visionReady": configured,
         "envPath": str(ENV_PATH),
     }
+
+
+def _block_aabb_py(blk: Dict[str, Any]) -> Tuple[float, float, float, float, float, float]:
+    pos = blk.get("position") or [0.0, 0.0, 0.0]
+    size = blk.get("size") or [0.2, 0.2, 0.2]
+    px, py, pz = float(pos[0]), float(pos[1]), float(pos[2])
+    sx, sy, sz = max(0.02, float(size[0])), max(0.02, float(size[1])), max(0.02, float(size[2]))
+    prim = str(blk.get("primitive") or "chamfer-octa")
+
+    if prim == "extrude-polygon" and isinstance(blk.get("polygon2d"), list) and len(blk["polygon2d"]) >= 3:
+        plane = str(blk.get("polygonPlane") or "yz")
+        depth = float(blk.get("extrudeDepth") or (sy if plane == "xz" else sz if plane == "xy" else sx))
+        us = [float(pt[0]) for pt in blk["polygon2d"] if isinstance(pt, list) and len(pt) >= 2]
+        vs = [float(pt[1]) for pt in blk["polygon2d"] if isinstance(pt, list) and len(pt) >= 2]
+        if us and vs:
+            min_u, max_u, min_v, max_v = min(us), max(us), min(vs), max(vs)
+            if plane == "yz":
+                return (px - depth * 0.5, px + depth * 0.5, py + min_v, py + max_v, pz - max_u, pz - min_u)
+            if plane == "xz":
+                return (px + min_u, px + max_u, py - depth * 0.5, py + depth * 0.5, pz - max_v, pz - min_v)
+            return (px + min_u, px + max_u, py + min_v, py + max_v, pz - depth * 0.5, pz + depth * 0.5)
+
+    if prim == "tube-path" and isinstance(blk.get("tubePath"), list) and len(blk["tubePath"]) >= 2:
+        r = float(blk.get("tubeRadius") or 0.045)
+        pts = [pt for pt in blk["tubePath"] if isinstance(pt, list) and len(pt) >= 3]
+        if pts:
+            xs = [px + float(pt[0]) for pt in pts]
+            ys = [py + float(pt[1]) for pt in pts]
+            zs = [pz + float(pt[2]) for pt in pts]
+            return (min(xs) - r, max(xs) + r, min(ys) - r, max(ys) + r, min(zs) - r, max(zs) + r)
+
+    if prim == "toothed-disc":
+        r = float(blk.get("discRadius") or max(sy, sz) * 0.5)
+        t = max(0.04, min(0.24, sx))
+        return (px - t * 0.5, px + t * 0.5, py - r, py + r, pz - r, pz + r)
+
+    # Conservative bound for potentially rotated primitives
+    rot = blk.get("rotation")
+    if isinstance(rot, list) and len(rot) >= 3 and any(abs(float(a)) > 0.05 for a in rot[:3]):
+        rad = math.sqrt(sx * sx + sy * sy + sz * sz) * 0.5
+        return (px - rad, px + rad, py - rad, py + rad, pz - rad, pz + rad)
+
+    return (px - sx * 0.5, px + sx * 0.5, py - sy * 0.5, py + sy * 0.5, pz - sz * 0.5, pz + sz * 0.5)
+
+
+def _aabb_gap_py(
+    a: Tuple[float, float, float, float, float, float],
+    b: Tuple[float, float, float, float, float, float],
+) -> float:
+    dx = max(0.0, a[0] - b[1], b[0] - a[1])
+    dy = max(0.0, a[2] - b[3], b[2] - a[3])
+    dz = max(0.0, a[4] - b[5], b[4] - a[5])
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+
+
+def _expand_mirrored_blocks_py(raw_list: Any) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    if not isinstance(raw_list, list):
+        return out
+    for idx, item in enumerate(raw_list[:80]):
+        if not isinstance(item, dict):
+            continue
+        out.append(item)
+        pos = item.get("position") or [0.0, 0.0, 0.0]
+        if item.get("mirrorX") and isinstance(pos, list) and len(pos) >= 3 and abs(float(pos[0])) > 0.03:
+            mir = dict(item)
+            mir["id"] = f"{item.get('id', f'blk-{idx}')}-mirror"
+            mir["position"] = [-float(pos[0]), float(pos[1]), float(pos[2])]
+            out.append(mir)
+    return out
+
+
+def audit_blueprint_json_python(bp: Dict[str, Any]) -> Dict[str, Any]:
+    """Read-only 3D engineering audit used to guide Pass 3 Vision AI Self-Refinement."""
+    chassis = _expand_mirrored_blocks_py(bp.get("chassisBlocks"))
+    raw_wheels = bp.get("wheels") if isinstance(bp.get("wheels"), list) else []
+    wheels: List[Dict[str, Any]] = []
+    for w in raw_wheels[:8]:
+        if not isinstance(w, dict):
+            continue
+        wheels.append(w)
+        if w.get("mirrorX") and abs(float(w.get("x") or 0.0)) > 0.05:
+            mw = dict(w)
+            mw["id"] = f"{w.get('id', 'w')}-mirror"
+            mw["x"] = -float(w.get("x") or 0.0)
+            wheels.append(mw)
+
+    joints = bp.get("weaponJoints") if isinstance(bp.get("weaponJoints"), list) else []
+    weapon_parts_count = 0
+    for j in joints:
+        if isinstance(j, dict):
+            weapon_parts_count += len(_expand_mirrored_blocks_py(j.get("parts")))
+
+    total_parts = len(chassis) + len(wheels) + weapon_parts_count
+    issues: List[str] = []
+
+    if total_parts < 40:
+        issues.append(
+            f"PART COUNT TOO LOW: Currently {total_parts} expanded parts (chassis={len(chassis)}, wheels={len(wheels)}, weapon={weapon_parts_count}). "
+            f"Add photo-faithful mechanical sub-parts (beveled armor panels, structural ribs, axle housings, wheel guards, weapon blade teeth/reinforcements visible in the photo — using mirrorX:true for symmetric pairs) to reach 42~60 total parts!"
+        )
+
+    c_boxes = [_block_aabb_py(b) for b in chassis]
+    floating_chassis_ids: List[str] = []
+    if len(c_boxes) > 1:
+        # Pick largest central block as anchor seed
+        best_seed = 0
+        best_vol = -1.0
+        for i, bb in enumerate(c_boxes):
+            vol = max(0.0, bb[1] - bb[0]) * max(0.0, bb[3] - bb[2]) * max(0.0, bb[5] - bb[4])
+            if vol > best_vol:
+                best_vol = vol
+                best_seed = i
+        visited = {best_seed}
+        queue = [best_seed]
+        while queue:
+            cur = queue.pop(0)
+            for j_idx in range(len(c_boxes)):
+                if j_idx not in visited and _aabb_gap_py(c_boxes[cur], c_boxes[j_idx]) <= 0.08:
+                    visited.add(j_idx)
+                    queue.append(j_idx)
+        for idx, b in enumerate(chassis):
+            if idx not in visited:
+                bid = str(b.get("id") or f"blk-{idx}")
+                if not bid.endswith("-mirror"):
+                    # Find nearest connected block
+                    best_c = min(visited, key=lambda c: _aabb_gap_py(c_boxes[idx], c_boxes[c]))
+                    gap = _aabb_gap_py(c_boxes[idx], c_boxes[best_c])
+                    floating_chassis_ids.append(f"{bid} (gap {gap:.2f}m from {chassis[best_c].get('id', 'hull')})")
+
+    if floating_chassis_ids:
+        issues.append(
+            f"FLOATING CHASSIS BLOCKS DETECTED ({len(floating_chassis_ids)}): {', '.join(floating_chassis_ids[:8])}. "
+            f"Adjust their positions or add clean photo-matched structural mounts so every block physically contacts the hull (gap = 0m)!"
+        )
+
+    # Check wheel-to-chassis connection & weapon reach
+    if c_boxes:
+        hull_min_x = min(bb[0] for bb in c_boxes)
+        hull_max_x = max(bb[1] for bb in c_boxes)
+        hull_min_z = min(bb[4] for bb in c_boxes)
+        hull_max_z = max(bb[5] for bb in c_boxes)
+        max_wr = max((float(w.get("radius") or 0.4) for w in wheels), default=0.4)
+
+        floating_wheels: List[str] = []
+        for w in wheels:
+            wx = float(w.get("x") or 0.0)
+            wz = float(w.get("z") or 0.0)
+            wr = float(w.get("radius") or 0.4)
+            ww = float(w.get("width") or 0.3)
+            wy = -(max_wr - wr)
+            w_box = (wx - ww * 0.5, wx + ww * 0.5, wy - wr, wy + wr, wz - wr, wz + wr)
+            min_gap = min(_aabb_gap_py(w_box, cb) for cb in c_boxes)
+            if min_gap > 0.09:
+                wid = str(w.get("id") or "wheel")
+                if not wid.endswith("-mirror"):
+                    floating_wheels.append(f"{wid} (gap {min_gap:.2f}m)")
+        if floating_wheels:
+            issues.append(
+                f"DETACHED WHEELS ({len(floating_wheels)}): {', '.join(floating_wheels)}. "
+                f"Add clean horizontal steel axle shafts connecting each wheel hub into the chassis side wall!"
+            )
+
+        # Check root weapon joint pivot attachment & weapon combat reach
+        weapon_front_z = 999.0
+        weapon_max_r = 0.0
+        floating_pivots: List[str] = []
+        for j in joints:
+            if not isinstance(j, dict):
+                continue
+            parent_id = str(j.get("parentId") or "chassis")
+            piv = j.get("pivot") or [0.0, 0.0, 0.0]
+            px, py, pz = float(piv[0]), float(piv[1]), float(piv[2])
+            if parent_id == "chassis":
+                p_box = (px - 0.1, px + 0.1, py - 0.1, py + 0.1, pz - 0.1, pz + 0.1)
+                p_gap = min(_aabb_gap_py(p_box, cb) for cb in c_boxes)
+                if p_gap > 0.10:
+                    floating_pivots.append(f"{j.get('id', 'joint')} pivot at {piv} (gap {p_gap:.2f}m)")
+                # Estimate max reach across root + child parts
+                motion = str(j.get("motion") or "swing")
+                all_rel_pts: List[Tuple[float, float, float]] = []
+                for p in _expand_mirrored_blocks_py(j.get("parts")):
+                    pb = _block_aabb_py(p)
+                    for x_v in (pb[0], pb[1]):
+                        for y_v in (pb[2], pb[3]):
+                            for z_v in (pb[4], pb[5]):
+                                all_rel_pts.append((x_v, y_v, z_v))
+                for child in joints:
+                    if isinstance(child, dict) and str(child.get("parentId") or "") == str(j.get("id") or ""):
+                        cpiv = child.get("pivot") or [0.0, 0.0, 0.0]
+                        cpx, cpy, cpz = float(cpiv[0]), float(cpiv[1]), float(cpiv[2])
+                        for p in _expand_mirrored_blocks_py(child.get("parts")):
+                            pb = _block_aabb_py(p)
+                            for x_v in (pb[0], pb[1]):
+                                for y_v in (pb[2], pb[3]):
+                                    for z_v in (pb[4], pb[5]):
+                                        all_rel_pts.append((cpx + x_v, cpy + y_v, cpz + z_v))
+                for rx, ry, rz in all_rel_pts:
+                    if motion == "spin":
+                        rad = math.sqrt(rx * rx + ry * ry + rz * rz)
+                        weapon_front_z = min(weapon_front_z, pz - rad)
+                        weapon_max_r = max(weapon_max_r, math.hypot(px, pz) + rad)
+                    elif motion == "swing":
+                        rad = math.sqrt(ry * ry + rz * rz)
+                        weapon_front_z = min(weapon_front_z, pz - rad)
+                        weapon_max_r = max(weapon_max_r, math.hypot(px + rx, pz - rad))
+                    else:
+                        weapon_front_z = min(weapon_front_z, pz + rz)
+                        weapon_max_r = max(weapon_max_r, math.hypot(px + rx, pz + rz))
+
+        if floating_pivots:
+            issues.append(
+                f"FLOATING WEAPON PIVOT: {', '.join(floating_pivots)}. "
+                f"Attach a clean steel mounting turret/boom from the chassis directly to the pivot!"
+            )
+
+        hull_r = math.hypot(max(abs(hull_min_x), abs(hull_max_x)), max(abs(hull_min_z), abs(hull_max_z)))
+        fwd_protrusion = (hull_min_z - weapon_front_z) if weapon_front_z < 900.0 else 0.0
+        rad_protrusion = weapon_max_r - hull_r
+        if joints and fwd_protrusion < 0.30 and rad_protrusion < 0.20:
+            issues.append(
+                f"WEAPON REACH TOO SHORT: Weapon only extends {fwd_protrusion:+.2f}m past the front chassis bumper (hull front z={hull_min_z:.2f}m). "
+                f"Extend the weapon arm/blade/drum forward (or ring radius outward) so it protrudes at least +0.35m beyond the hull and can physically strike enemy robots!"
+            )
+
+    return {
+        "ok": len(issues) == 0,
+        "total_parts": total_parts,
+        "issues": issues,
+        "summary": f"parts={total_parts}, issues={len(issues)}",
+    }
+
+
+PASS3_REFINEMENT_PROMPT = """You are a senior BattleBots 3D CAD Inspector reviewing your own Pass 2 3D CAD Blueprint JSON against the uploaded photo.
+
+STRICT QUALITY RULES:
+1. KEEP 100% FIDELITY TO THE UPLOADED PHOTO! Preserve the exact overall silhouette, armor style, weapon design, wheel placement, and exact photo colors.
+2. NEVER add fake unrelated clutter (do NOT add random neon strips, giant pipes, fake exhausts, or random floating cubes that do not match the photo!).
+3. Fix ONLY the specific engineering issues listed below:
+   - Connect every listed floating chassis block, detached wheel (clean horizontal steel axle), or floating weapon pivot cleanly into the hull.
+   - Ensure the weapon protrudes realistically past the front/side chassis bumper so it can physically strike enemy robots in combat.
+   - If part count is below 40, refine the robot with PHOTO-FAITHFUL mechanical sub-parts (layered beveled armor seams, mounting brackets, wheel hub bolts, weapon reinforcement ribs/teeth, panel details actually matching the robot's style in the photo, using "mirrorX": true for symmetry) until total expanded parts >= 42!
+
+RETURN THE COMPLETE, IMPROVED STRICT JSON OBJECT ONLY (same exact schema as Pass 2, no markdown fences)."""
 
 
 @app.post("/api/blueprint-from-photo")
@@ -387,56 +658,79 @@ async def blueprint_from_photo(
 
     user_note = f"\n\nUser instruction / note: {hint_text.strip()}" if hint_text.strip() else ""
 
-    # PASS 1: Pure Visual Engineering Analysis (사진 내용 정밀 정리·분석)
-    print(f"[PureCAD] Pass 1 ({provider}:{model}) inspecting photo...", flush=True)
-    pass1_report = call_large_vision_ai(
+    # PASS 1 (UNIFIED CoT + 40+ PART CAD BLUEPRINT IN ONE FAST CALL -> 2x faster & HALF API quota!)
+    print(f"[PureCAD] Unified Pass ({provider}:{model}) inspecting photo & building 40+ part CAD...", flush=True)
+    raw_blueprint, used_model = call_large_vision_ai(
         provider=provider,
         model=model,
         api_key=api_key,
         mime_type=mime_type,
         image_b64=image_b64,
-        prompt_text=PASS1_ANALYSIS_PROMPT + user_note,
-        json_mode=False,
-        max_tokens=6144,
-    )
-    t1 = time.time()
-    print(f"[PureCAD] Pass 1 done in {t1 - t0:.2f}s. Running Pass 2 (Pure 3D CAD Blueprint JSON)...", flush=True)
-
-    # PASS 2: Zero-Preset Parametric 3D CAD Blueprint JSON Generation (도면 → 정밀 도형 + 관절 설계)
-    pass2_prompt = (
-        f"{PASS2_BLUEPRINT_PROMPT}\n\n"
-        f"=== PASS 1 MECHANICAL ENGINEERING ANALYSIS ===\n{pass1_report}\n"
-        f"{user_note}\n"
-        f"Now output the COMPLETE strict JSON Blueprint:"
-    )
-    pass2_raw = call_large_vision_ai(
-        provider=provider,
-        model=model,
-        api_key=api_key,
-        mime_type=mime_type,
-        image_b64=image_b64,
-        prompt_text=pass2_prompt,
+        prompt_text=UNIFIED_CAD_BLUEPRINT_PROMPT + user_note,
         json_mode=True,
-        max_tokens=16384,
+        max_tokens=24576,
     )
 
     try:
-        blueprint_json = extract_json_object(pass2_raw)
+        blueprint_json = extract_json_object(raw_blueprint)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"대형 AI 도면 JSON 파싱 실패: {exc}")
 
+    pass1_report = str(blueprint_json.get("engineeringAnalysis") or "").strip()
+    if not pass1_report:
+        cl = blueprint_json.get("analysisChecklist")
+        pass1_report = "\n".join(str(x) for x in cl) if isinstance(cl, list) else str(blueprint_json.get("notes") or "")
+
+    # CONDITIONAL PASS 2 (AI Self-Audit & Photo-Faithful Repair):
+    # Only runs if we still have plenty of time budget (<38s) AND the blueprint genuinely needs repair/detail!
+    audit_p1 = audit_blueprint_json_python(blueprint_json)
+    t_after_p1 = time.time() - t0
+    print(f"[PureCAD] Pass 1 done in {t_after_p1:.2f}s ({used_model}) | audit: {audit_p1['summary']}", flush=True)
+
+    if not audit_p1["ok"] and t_after_p1 < 42.0:
+        try:
+            print(f"[PureCAD] Running AI Self-Refinement ({len(audit_p1['issues'])} issues)...", flush=True)
+            issues_text = "\n".join(f"- {iss}" for iss in audit_p1["issues"])
+            refine_prompt = (
+                f"{PASS3_REFINEMENT_PROMPT}\n\n"
+                f"=== AUTOMATED 3D ENGINEERING AUDIT FINDINGS ===\n{issues_text}\n\n"
+                f"=== BLUEPRINT JSON TO REFINE ===\n{json.dumps(blueprint_json, ensure_ascii=False)}\n"
+                f"{user_note}\n"
+                f"Output the refined, photo-faithful strict JSON Blueprint:"
+            )
+            refine_raw, used_model_2 = call_large_vision_ai(
+                provider=provider,
+                model=used_model,
+                api_key=api_key,
+                mime_type=mime_type,
+                image_b64=image_b64,
+                prompt_text=refine_prompt,
+                json_mode=True,
+                max_tokens=24576,
+            )
+            refined_json = extract_json_object(refine_raw)
+            if isinstance(refined_json.get("chassisBlocks"), list) and len(refined_json["chassisBlocks"]) > 0:
+                audit_p2 = audit_blueprint_json_python(refined_json)
+                print(f"[PureCAD] Refinement audit ({used_model_2}): {audit_p2['summary']}", flush=True)
+                if len(audit_p2["issues"]) <= len(audit_p1["issues"]) or audit_p2["total_parts"] > audit_p1["total_parts"]:
+                    blueprint_json = refined_json
+                    used_model = used_model_2
+        except Exception as exc:
+            print(f"[PureCAD] Refinement skipped (keeping Pass 1): {exc}", flush=True)
+
     elapsed = round(time.time() - t0, 2)
     print(
-        f"[PureCAD] Pass 2 done! Total {elapsed}s | "
+        f"[PureCAD] Pipeline done! Total {elapsed}s ({used_model}) | "
         f"chassisBlocks={len(blueprint_json.get('chassisBlocks', []))}, "
         f"wheels={len(blueprint_json.get('wheels', []))}, "
-        f"weaponJoints={len(blueprint_json.get('weaponJoints', []))}"
+        f"weaponJoints={len(blueprint_json.get('weaponJoints', []))}",
+        flush=True,
     )
 
     return {
         "ok": True,
         "provider": provider,
-        "model": model,
+        "model": used_model,
         "elapsedSec": elapsed,
         "pass1Report": pass1_report,
         "blueprintJson": blueprint_json,
