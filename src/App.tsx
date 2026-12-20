@@ -1055,16 +1055,28 @@ export function App() {
                 <>
                   <button
                     onClick={() => roomClientRef.current?.requestRematch()}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold border border-slate-700"
+                    className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${
+                      (pvpRoomState.rematchVotes ?? []).length > 0
+                        ? 'bg-amber-950/80 border-amber-400 text-amber-200'
+                        : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                    }`}
                   >
                     <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
-                    재경기
+                    재시작
+                    {(pvpRoomState.rematchVotes ?? []).length > 0 &&
+                      ` (${(pvpRoomState.rematchVotes ?? []).length}/2)`}
                   </button>
                   <button
                     onClick={() => roomClientRef.current?.backToLobby()}
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold border border-slate-700 text-slate-200"
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${
+                      (pvpRoomState.lobbyVotes ?? []).length > 0
+                        ? 'bg-sky-950/80 border-sky-400 text-sky-200'
+                        : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                    }`}
                   >
                     대기실로
+                    {(pvpRoomState.lobbyVotes ?? []).length > 0 &&
+                      ` (${(pvpRoomState.lobbyVotes ?? []).length}/2)`}
                   </button>
                 </>
               )}
@@ -2995,14 +3007,41 @@ export function App() {
                       </div>
                     </div>
                     {pvpRole === 'host' ? (
-                      <button
-                        disabled={!pvpRoomState.guest}
-                        onClick={() => roomClientRef.current?.startMatch()}
-                        className="px-6 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-bold flex items-center gap-2 shadow-lg transition"
-                      >
-                        <Swords className="w-4 h-4" />
-                        {pvpRoomState.guest ? '1:1 대전 시작' : '상대 입장 대기 중'}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() =>
+                            roomClientRef.current?.setReady(!(pvpRoomState.host?.ready ?? false))
+                          }
+                          className={`px-4 py-2.5 rounded-xl text-sm font-bold flex items-center gap-2 shadow-lg transition ${
+                            pvpRoomState.host?.ready
+                              ? 'bg-slate-800 border border-emerald-500/70 text-emerald-300 hover:bg-slate-700'
+                              : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          {pvpRoomState.host?.ready ? '준비 완료 (취소)' : '준비 완료'}
+                        </button>
+                        <button
+                          disabled={
+                            !pvpRoomState.guest ||
+                            !pvpRoomState.host?.ready ||
+                            !pvpRoomState.guest?.ready
+                          }
+                          onClick={() => roomClientRef.current?.startMatch()}
+                          className="px-6 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-bold flex items-center gap-2 shadow-lg transition"
+                        >
+                          <Swords className="w-4 h-4" />
+                          {!pvpRoomState.guest
+                            ? '상대 입장 대기 중'
+                            : !pvpRoomState.host?.ready && !pvpRoomState.guest?.ready
+                            ? '모두 준비 완료 시 시작'
+                            : !pvpRoomState.host?.ready
+                            ? '방장 준비 완료 필요'
+                            : !pvpRoomState.guest?.ready
+                            ? '상대 준비 대기 중'
+                            : '1:1 대전 시작'}
+                        </button>
+                      </div>
                     ) : (
                       <button
                         onClick={() =>
@@ -3010,7 +3049,7 @@ export function App() {
                         }
                         className={`px-6 py-2.5 rounded-xl text-sm font-bold flex items-center gap-2 shadow-lg transition ${
                           pvpRoomState.guest?.ready
-                            ? 'bg-slate-800 border border-slate-600 text-slate-200 hover:bg-slate-700'
+                            ? 'bg-slate-800 border border-emerald-500/70 text-emerald-300 hover:bg-slate-700'
                             : 'bg-emerald-600 hover:bg-emerald-500 text-white'
                         }`}
                       >
@@ -3042,8 +3081,14 @@ export function App() {
                           <span className="text-xs font-bold text-sky-400">
                             방장 {pvpRoomState.host?.playerId === pvpPlayerId ? '(나)' : ''}
                           </span>
-                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950 border border-emerald-700/60 text-emerald-300">
-                            준비 완료
+                          <span
+                            className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                              pvpRoomState.host?.ready
+                                ? 'bg-emerald-950 border-emerald-700/60 text-emerald-300'
+                                : 'bg-amber-950 border-amber-700/60 text-amber-300'
+                            }`}
+                          >
+                            {pvpRoomState.host?.ready ? '준비 완료' : '준비 대기'}
                           </span>
                         </div>
                         <div className="text-base font-bold text-white truncate">
@@ -3412,11 +3457,125 @@ export function App() {
                             onClick={() => roomClientRef.current?.requestRematch()}
                             className="px-3 py-1 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition"
                           >
-                            🔄 바로 재경기
+                            🔄 재시작
+                          </button>
+                          <button
+                            onClick={() => roomClientRef.current?.backToLobby()}
+                            className="px-3 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 text-xs font-black transition"
+                          >
+                            🚪 대기실
                           </button>
                         </div>
                       )}
                     </div>
+
+                    {/* Mutual Consent Small Popup for Rematch (재시작 / 나가기) & Back-to-Lobby (대기실 / 나가기) */}
+                    {(() => {
+                      const rVotes = pvpRoomState.rematchVotes ?? [];
+                      const lVotes = pvpRoomState.lobbyVotes ?? [];
+                      const oppRole: RoomRole = pvpRole === 'host' ? 'guest' : 'host';
+                      const oppWantsRematch = rVotes.includes(oppRole) && !rVotes.includes(pvpRole);
+                      const oppWantsLobby = lVotes.includes(oppRole) && !lVotes.includes(pvpRole);
+                      const iWantRematch = rVotes.includes(pvpRole) && !rVotes.includes(oppRole);
+                      const iWantLobby = lVotes.includes(pvpRole) && !lVotes.includes(oppRole);
+
+                      if (!oppWantsRematch && !oppWantsLobby && !iWantRematch && !iWantLobby) {
+                        return null;
+                      }
+
+                      return (
+                        <div className="absolute top-28 left-1/2 -translate-x-1/2 z-30 w-80 bg-slate-950/95 border border-slate-600 rounded-2xl p-4 shadow-2xl backdrop-blur-md space-y-3 text-center">
+                          {oppWantsRematch && (
+                            <>
+                              <div className="space-y-1">
+                                <div className="text-sm font-black text-amber-300">
+                                  🔄 상대방이 재시작을 요청했습니다
+                                </div>
+                                <div className="text-[11px] text-slate-300">
+                                  양쪽 모두 눌러야 경기가 재시작됩니다.
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => roomClientRef.current?.requestRematch()}
+                                  className="flex-1 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow transition"
+                                >
+                                  재시작
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleLeaveOnlineRoom}
+                                  className="flex-1 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-bold shadow transition"
+                                >
+                                  나가기
+                                </button>
+                              </div>
+                            </>
+                          )}
+
+                          {!oppWantsRematch && oppWantsLobby && (
+                            <>
+                              <div className="space-y-1">
+                                <div className="text-sm font-black text-sky-300">
+                                  🚪 상대방이 대기실 이동을 요청했습니다
+                                </div>
+                                <div className="text-[11px] text-slate-300">
+                                  양쪽 모두 눌러야 대기실로 이동합니다.
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => roomClientRef.current?.backToLobby()}
+                                  className="flex-1 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-black shadow transition"
+                                >
+                                  대기실
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleLeaveOnlineRoom}
+                                  className="flex-1 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-bold shadow transition"
+                                >
+                                  나가기
+                                </button>
+                              </div>
+                            </>
+                          )}
+
+                          {!oppWantsRematch && !oppWantsLobby && (iWantRematch || iWantLobby) && (
+                            <>
+                              <div className="space-y-1">
+                                <div className="text-sm font-black text-slate-100">
+                                  {iWantRematch
+                                    ? '⏳ 재시작 동의 대기 중 (1/2)'
+                                    : '⏳ 대기실 이동 동의 대기 중 (1/2)'}
+                                </div>
+                                <div className="text-[11px] text-slate-400">
+                                  상대방에게 확인 팝업이 전송되었습니다.
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => roomClientRef.current?.cancelVote()}
+                                  className="flex-1 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-bold transition"
+                                >
+                                  요청 취소
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleLeaveOnlineRoom}
+                                  className="flex-1 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-bold transition"
+                                >
+                                  나가기
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {/* My Robot Live Durability HUD: Weapon + 4 Wheels + Core/Armor */}
                     <div className="absolute bottom-16 left-3">

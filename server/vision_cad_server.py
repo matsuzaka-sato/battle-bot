@@ -913,6 +913,8 @@ class BattleRoom:
     host: Optional[PlayerSlot] = None
     guest: Optional[PlayerSlot] = None
     chat_history: List[Dict[str, Any]] = field(default_factory=list)
+    rematch_votes: set = field(default_factory=set)
+    lobby_votes: set = field(default_factory=set)
 
     def public_summary(self) -> Dict[str, Any]:
         return {
@@ -955,6 +957,8 @@ class BattleRoom:
             "host": serialize_slot(self.host),
             "guest": serialize_slot(self.guest),
             "chatHistory": self.chat_history[-40:],
+            "rematchVotes": sorted(self.rematch_votes),
+            "lobbyVotes": sorted(self.lobby_votes),
         }
 
 
@@ -1036,18 +1040,24 @@ async def ensure_room_integrity(room: BattleRoom) -> bool:
     if host_died:
         room.host = None
         room.phase = "lobby"
+        room.rematch_votes.clear()
+        room.lobby_votes.clear()
     if guest_died:
         room.guest = None
         room.phase = "lobby"
+        room.rematch_votes.clear()
+        room.lobby_votes.clear()
 
     # Auto-promote remaining guest to host whenever host slot is empty!
     if room.host is None and room.guest is not None:
         promoted = room.guest
         promoted.role = "host"
-        promoted.ready = True
+        promoted.ready = False
         room.host = promoted
         room.guest = None
         room.phase = "lobby"
+        room.rematch_votes.clear()
+        room.lobby_votes.clear()
         await safe_ws_send(
             promoted.ws,
             {
@@ -1147,7 +1157,7 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
         BATTLE_ROOMS[code] = room
 
     if room.host is None:
-        slot = PlayerSlot(ws=websocket, role="host", ready=True)
+        slot = PlayerSlot(ws=websocket, role="host", ready=False)
         room.host = slot
         room.had_players = True
     elif room.guest is None:
@@ -1210,7 +1220,7 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
                 bp = msg.get("blueprint")
                 if isinstance(bp, dict):
                     slot.blueprint = bp
-                slot.ready = slot.role == "host"
+                slot.ready = False
                 # Re-assert role & playerId right after join so client role is 100% locked in!
                 await safe_ws_send(
                     websocket,
@@ -1274,8 +1284,16 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
                         {"type": "error", "message": "상대 플레이어가 입장해야 경기를 시작할 수 있습니다."},
                     )
                     continue
+                if not (room.host.ready and room.guest.ready):
+                    await safe_ws_send(
+                        websocket,
+                        {"type": "error", "message": "방장과 도전자 모두 준비 완료해야 경기를 시작할 수 있습니다."},
+                    )
+                    continue
                 room.phase = "playing"
                 room.match_id += 1
+                room.rematch_votes.clear()
+                room.lobby_votes.clear()
                 await broadcast_chat(
                     room,
                     "시스템",
@@ -1290,36 +1308,80 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
                 continue
 
             if mtype == "rematch":
-                if room.host and room.guest:
-                    room.phase = "playing"
-                    room.match_id += 1
-                    await broadcast_chat(
-                        room,
-                        "시스템",
-                        "system",
-                        f"재경기 매치 #{room.match_id} 시작!",
-                        is_system=True,
-                    )
-                    rematch_msg = {"type": "rematch", "matchId": room.match_id}
-                    await safe_ws_send(room.host.ws, rematch_msg)
-                    await safe_ws_send(room.guest.ws, rematch_msg)
-                    await broadcast_room_state(room)
+                if room.host and room.guest and room.phase == "playing":
+                    room.lobby_votes.discard(slot.role)
+                    room.rematch_votes.add(slot.role)
+                    if {"host", "guest"}.issubset(room.rematch_votes):
+                        room.rematch_votes.clear()
+                        room.lobby_votes.clear()
+                        room.phase = "playing"
+                        room.match_id += 1
+                        await broadcast_chat(
+                            room,
+                            "시스템",
+                            "system",
+                            f"양측 모두 동의해 재경기 매치 #{room.match_id}을 시작합니다!",
+                            is_system=True,
+                        )
+                        rematch_msg = {"type": "rematch", "matchId": room.match_id}
+                        await safe_ws_send(room.host.ws, rematch_msg)
+                        await safe_ws_send(room.guest.ws, rematch_msg)
+                        await broadcast_room_state(room)
+                    else:
+                        await broadcast_chat(
+                            room,
+                            "시스템",
+                            "system",
+                            f"{slot.name}님이 재시작을 요청했습니다. 상대방 동의 시 재시작됩니다.",
+                            is_system=True,
+                        )
+                        await broadcast_room_state(room)
                 continue
 
             if mtype == "back_to_lobby":
-                room.phase = "lobby"
-                if room.host:
-                    room.host.ready = True
-                if room.guest:
-                    room.guest.ready = False
-                await broadcast_chat(
-                    room,
-                    "시스템",
-                    "system",
-                    "대기실로 복귀했습니다. 차고지에서 로봇과 무장을 바꿀 수 있습니다.",
-                    is_system=True,
-                )
-                await broadcast_room_state(room)
+                if room.host and room.guest and room.phase == "playing":
+                    room.rematch_votes.discard(slot.role)
+                    room.lobby_votes.add(slot.role)
+                    if {"host", "guest"}.issubset(room.lobby_votes):
+                        room.rematch_votes.clear()
+                        room.lobby_votes.clear()
+                        room.phase = "lobby"
+                        room.host.ready = False
+                        room.guest.ready = False
+                        await broadcast_chat(
+                            room,
+                            "시스템",
+                            "system",
+                            "양측 모두 동의해 대기실로 복귀했습니다. 모두 준비 완료 후 경기를 시작할 수 있습니다.",
+                            is_system=True,
+                        )
+                        await broadcast_room_state(room)
+                    else:
+                        await broadcast_chat(
+                            room,
+                            "시스템",
+                            "system",
+                            f"{slot.name}님이 대기실 이동을 요청했습니다. 상대방 동의 시 이동합니다.",
+                            is_system=True,
+                        )
+                        await broadcast_room_state(room)
+                else:
+                    room.rematch_votes.clear()
+                    room.lobby_votes.clear()
+                    room.phase = "lobby"
+                    if room.host:
+                        room.host.ready = False
+                    if room.guest:
+                        room.guest.ready = False
+                    await broadcast_room_state(room)
+                continue
+
+            if mtype == "cancel_vote":
+                changed = (slot.role in room.rematch_votes) or (slot.role in room.lobby_votes)
+                room.rematch_votes.discard(slot.role)
+                room.lobby_votes.discard(slot.role)
+                if changed:
+                    await broadcast_room_state(room)
                 continue
 
             # Fallback relay if JSON key order bypassed fast-path prefix check
@@ -1340,6 +1402,8 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
     finally:
         was_playing = room.phase == "playing"
         departed_name = slot.name
+        room.rematch_votes.clear()
+        room.lobby_votes.clear()
         if room.host is slot:
             room.host = None
             room.phase = "lobby"
@@ -1347,7 +1411,7 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
                 # Immediately promote remaining guest to host!
                 promoted = room.guest
                 promoted.role = "host"
-                promoted.ready = True
+                promoted.ready = False
                 room.host = promoted
                 room.guest = None
                 await safe_ws_send(

@@ -30,6 +30,8 @@ export interface RoomStatePayload {
   host: RoomPlayerSlot | null;
   guest: RoomPlayerSlot | null;
   chatHistory: ChatMessage[];
+  rematchVotes: RoomRole[];
+  lobbyVotes: RoomRole[];
 }
 
 export interface OpenRoomSummary {
@@ -285,6 +287,12 @@ export class MultiplayerRoomClient {
             chatHistory: Array.isArray(msg.chatHistory)
               ? (msg.chatHistory as ChatMessage[])
               : [],
+            rematchVotes: Array.isArray(msg.rematchVotes)
+              ? (msg.rematchVotes as RoomRole[])
+              : [],
+            lobbyVotes: Array.isArray(msg.lobbyVotes)
+              ? (msg.lobbyVotes as RoomRole[])
+              : [],
           });
           return;
         }
@@ -359,6 +367,10 @@ export class MultiplayerRoomClient {
 
   backToLobby() {
     this.send({ type: 'back_to_lobby' });
+  }
+
+  cancelVote() {
+    this.send({ type: 'cancel_vote' });
   }
 
   sendChat(text: string) {
