@@ -83,6 +83,8 @@ import { SCENARIOS, ScenarioId } from './physics/scenarios';
 import {
   DebugViewSettings,
   EngineTelemetry,
+  LabCommand,
+  LabCommandKind,
   PhysicsViewport,
 } from './components/PhysicsViewport';
 
@@ -197,6 +199,13 @@ const INITIAL_TESTBED_TELEMETRY: EngineTelemetry = {
   enemyMaxHp: 500,
   playerSpeedMs: 0,
   playerRollDeg: 0,
+  bodyCount: 0,
+  brokenJointCount: 0,
+  peakImpulseNs: 0,
+  maxSpeedMs: 0,
+  maxAltitudeM: 0,
+  keHistory: Array(60).fill(0),
+  impulseHistory: Array(60).fill(0),
   activeKeys: [],
   recentImpacts: [],
 };
@@ -584,19 +593,28 @@ export function App() {
   };
 
   // === Physics Engine Testbed State ===
-  const [scenarioId, setScenarioId] = useState<ScenarioId>('arena');
+  const [scenarioId, setScenarioId] = useState<ScenarioId>('sandbox-lab');
   const [testResetCounter, setTestResetCounter] = useState(0);
   const [stepOnceCounter, setStepOnceCounter] = useState(0);
+  const [labCommand, setLabCommand] = useState<LabCommand | null>(null);
+  const sendLabCommand = (kind: LabCommandKind) => {
+    setLabCommand((prev) => ({ seq: (prev?.seq ?? 0) + 1, kind }));
+  };
   const [testTelemetry, setTestTelemetry] =
     useState<EngineTelemetry>(INITIAL_TESTBED_TELEMETRY);
   const [debug, setDebug] = useState<DebugViewSettings>({
     showContacts: true,
     showWireframe: false,
     showVelocity: true,
+    showCom: true,
+    showTrails: true,
     timeScale: 1.0,
     paused: false,
     velocityIterations: 12,
     substeps: 2,
+    gravityY: -9.81,
+    floorFriction: 0.75,
+    globalRestitution: 0.3,
   });
 
   // Load initial APEX FLIPPER preset -> 66-shape CAD Blueprint + Analyzed PBR Materials
@@ -3357,48 +3375,186 @@ export function App() {
         </div>
       )}
 
-      {/* ==================== TAB 4: PURE 3D PHYSICS ENGINE TESTBED ==================== */}
+      {/* ==================== TAB 4: FULL 3D ROBOTICS & PHYSICS TESTING LABORATORY ==================== */}
       {activeTab === 'testbed' && (
         <div className="flex-1 flex min-h-0">
+          {/* Left Panel: Experiments + Live Environment Controls + Debug Overlays */}
           <aside className="w-80 bg-slate-900 border-r border-slate-800 flex flex-col h-full shrink-0">
-            <div className="p-3 border-b border-slate-800 flex items-center justify-between">
+            <div className="p-3 border-b border-slate-800 flex items-center justify-between shrink-0">
               <h2 className="text-xs font-black text-emerald-400 flex items-center gap-1.5">
                 <Cpu className="w-4 h-4" />
-                물리엔진 단위 검증 시나리오
+                3D 물리 계측 실험실 ({SCENARIOS.length}종)
               </h2>
               <button
                 onClick={() => setTestResetCounter((c) => c + 1)}
-                className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-400"
+                title="현재 실험 초기화"
+                className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-400 text-[10px] font-bold flex items-center gap-1"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <RotateCcw className="w-3 h-3" />
+                초기화
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
-              {SCENARIOS.map((sc) => (
-                <button
-                  key={sc.id}
-                  onClick={() => {
-                    setScenarioId(sc.id);
-                    setTestResetCounter((c) => c + 1);
-                  }}
-                  className={`w-full text-left p-2.5 rounded-lg border transition ${
-                    sc.id === scenarioId
-                      ? 'bg-emerald-950/60 border-emerald-500'
-                      : 'bg-slate-800/70 border-slate-700/60 hover:bg-slate-800'
-                  }`}
-                >
-                  <div className="text-xs font-bold text-slate-100">{sc.title}</div>
-                  <div className="text-[10px] font-mono text-emerald-400 mt-0.5">{sc.subtitle}</div>
-                </button>
-              ))}
+            <div className="flex-1 overflow-y-auto p-2.5 space-y-3">
+              {/* Experiment Selector */}
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-bold text-slate-400 px-0.5">실험 시나리오 선택</div>
+                {SCENARIOS.map((sc) => (
+                  <button
+                    key={sc.id}
+                    onClick={() => {
+                      setScenarioId(sc.id);
+                      setTestResetCounter((c) => c + 1);
+                    }}
+                    className={`w-full text-left p-2 rounded-lg border transition ${
+                      sc.id === scenarioId
+                        ? 'bg-emerald-950/60 border-emerald-500 shadow'
+                        : 'bg-slate-800/70 border-slate-700/60 hover:bg-slate-800'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-slate-100">{sc.title}</div>
+                    <div className="text-[10px] font-mono text-emerald-400/90 mt-0.5">{sc.subtitle}</div>
+                  </button>
+                ))}
+              </div>
+
+              {/* Live Physical Environment Parameters */}
+              <div className="bg-slate-950/85 border border-slate-800 rounded-xl p-2.5 space-y-2.5">
+                <div className="text-[11px] font-bold text-cyan-300 flex items-center justify-between">
+                  <span className="flex items-center gap-1">
+                    <Sliders className="w-3.5 h-3.5" />
+                    실시간 물리 환경 조절
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDebug((d) => ({
+                        ...d,
+                        gravityY: -9.81,
+                        floorFriction: 0.75,
+                        globalRestitution: 0.3,
+                        substeps: 2,
+                        timeScale: 1.0,
+                      }))
+                    }
+                    className="text-[10px] text-slate-400 hover:text-white underline"
+                  >
+                    지구 표준
+                  </button>
+                </div>
+
+                {/* Gravity Presets + Slider */}
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[10px] font-mono">
+                    <span className="text-slate-400">중력 가속도 (g)</span>
+                    <span className="text-cyan-300 font-bold">{debug.gravityY.toFixed(2)} m/s²</span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {[
+                      { label: '무중력', g: 0 },
+                      { label: '달', g: -1.62 },
+                      { label: '화성', g: -3.72 },
+                      { label: '지구', g: -9.81 },
+                      { label: '목성', g: -24.8 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setDebug((d) => ({ ...d, gravityY: preset.g }))}
+                        className={`py-0.5 rounded text-[9px] font-bold border transition ${
+                          Math.abs(debug.gravityY - preset.g) < 0.2
+                            ? 'bg-cyan-600 border-cyan-400 text-white'
+                            : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="range"
+                    min={-25}
+                    max={0}
+                    step={0.1}
+                    value={debug.gravityY}
+                    onChange={(e) => setDebug((d) => ({ ...d, gravityY: Number(e.target.value) }))}
+                    className="w-full accent-cyan-400"
+                  />
+                </div>
+
+                {/* Floor Friction Slider */}
+                <div className="space-y-0.5">
+                  <div className="flex justify-between text-[10px] font-mono">
+                    <span className="text-slate-400">바닥 마찰계수 (μ)</span>
+                    <span className="text-emerald-300">
+                      {debug.floorFriction.toFixed(2)}{' '}
+                      {debug.floorFriction <= 0.12 ? '(얼음판)' : debug.floorFriction >= 1.1 ? '(고그립)' : ''}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={1.4}
+                    step={0.05}
+                    value={debug.floorFriction}
+                    onChange={(e) =>
+                      setDebug((d) => ({ ...d, floorFriction: Number(e.target.value) }))
+                    }
+                    className="w-full accent-emerald-400"
+                  />
+                </div>
+
+                {/* Global Restitution Slider */}
+                <div className="space-y-0.5">
+                  <div className="flex justify-between text-[10px] font-mono">
+                    <span className="text-slate-400">충돌 반발계수 (e)</span>
+                    <span className="text-amber-300">
+                      {debug.globalRestitution.toFixed(2)}{' '}
+                      {debug.globalRestitution >= 0.8 ? '(슈퍼볼)' : ''}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={0.95}
+                    step={0.05}
+                    value={debug.globalRestitution}
+                    onChange={(e) =>
+                      setDebug((d) => ({ ...d, globalRestitution: Number(e.target.value) }))
+                    }
+                    className="w-full accent-amber-400"
+                  />
+                </div>
+
+                {/* Substeps Precision */}
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-slate-400">솔버 정밀도 (Substeps)</span>
+                  <div className="flex gap-1">
+                    {[1, 2, 3, 4].map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setDebug((d) => ({ ...d, substeps: st }))}
+                        className={`px-2 py-0.5 rounded font-mono text-[10px] ${
+                          debug.substeps === st
+                            ? 'bg-emerald-600 text-white font-bold'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {st}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
             </div>
 
-            <div className="p-3 border-t border-slate-800 bg-slate-950/80 space-y-2.5">
+            {/* Bottom Playback & 5 Scientific Debug Overlays */}
+            <div className="p-3 border-t border-slate-800 bg-slate-950/90 space-y-2 shrink-0">
               <div className="flex items-center gap-1.5">
                 <button
                   onClick={() => setDebug((d) => ({ ...d, paused: !d.paused }))}
-                  className="flex-1 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 text-xs font-bold flex items-center justify-center gap-1"
+                  className="flex-1 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-xs font-bold flex items-center justify-center gap-1"
                 >
                   {debug.paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
                   {debug.paused ? '재생' : '일시정지'}
@@ -3408,57 +3564,45 @@ export function App() {
                     setDebug((d) => ({ ...d, paused: true }));
                     setStepOnceCounter((c) => c + 1);
                   }}
-                  className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs font-bold flex items-center gap-1"
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold flex items-center gap-1"
                 >
                   <SkipForward className="w-3.5 h-3.5 text-cyan-400" />
-                  1스텝
+                  1프레임
                 </button>
               </div>
 
-              <div className="grid grid-cols-3 gap-1">
-                <button
-                  onClick={() => setDebug((d) => ({ ...d, showContacts: !d.showContacts }))}
-                  className={`py-1 rounded text-[11px] font-semibold border ${
-                    debug.showContacts
-                      ? 'bg-emerald-950 border-emerald-500 text-emerald-300'
-                      : 'bg-slate-900 border-slate-700 text-slate-400'
-                  }`}
-                >
-                  접촉점
-                </button>
-                <button
-                  onClick={() => setDebug((d) => ({ ...d, showVelocity: !d.showVelocity }))}
-                  className={`py-1 rounded text-[11px] font-semibold border ${
-                    debug.showVelocity
-                      ? 'bg-sky-950 border-sky-500 text-sky-300'
-                      : 'bg-slate-900 border-slate-700 text-slate-400'
-                  }`}
-                >
-                  속도벡터
-                </button>
-                <button
-                  onClick={() => setDebug((d) => ({ ...d, showWireframe: !d.showWireframe }))}
-                  className={`py-1 rounded text-[11px] font-semibold border ${
-                    debug.showWireframe
-                      ? 'bg-amber-950 border-amber-500 text-amber-300'
-                      : 'bg-slate-900 border-slate-700 text-slate-400'
-                  }`}
-                >
-                  와이어
-                </button>
+              <div className="grid grid-cols-5 gap-1">
+                {[
+                  { key: 'showContacts' as const, label: '접촉점', activeCls: 'bg-emerald-950 border-emerald-500 text-emerald-300' },
+                  { key: 'showVelocity' as const, label: '속도', activeCls: 'bg-sky-950 border-sky-500 text-sky-300' },
+                  { key: 'showCom' as const, label: 'CoM', activeCls: 'bg-pink-950 border-pink-500 text-pink-300' },
+                  { key: 'showTrails' as const, label: '궤적', activeCls: 'bg-cyan-950 border-cyan-500 text-cyan-300' },
+                  { key: 'showWireframe' as const, label: '와이어', activeCls: 'bg-amber-950 border-amber-500 text-amber-300' },
+                ].map((ov) => (
+                  <button
+                    key={ov.key}
+                    type="button"
+                    onClick={() => setDebug((d) => ({ ...d, [ov.key]: !d[ov.key] }))}
+                    className={`py-1 rounded text-[10px] font-bold border transition ${
+                      debug[ov.key]
+                        ? ov.activeCls
+                        : 'bg-slate-900 border-slate-700 text-slate-500 hover:text-slate-300'
+                    }`}
+                  >
+                    {ov.label}
+                  </button>
+                ))}
               </div>
 
               <div className="text-[11px] text-slate-300 flex items-center justify-between">
-                <span className="flex items-center gap-1">
-                  <Sliders className="w-3 h-3 text-cyan-400" /> 타임스케일
-                </span>
+                <span className="text-[10px] text-slate-400">타임스케일</span>
                 <div className="flex gap-1">
-                  {[0.1, 0.25, 0.5, 1.0].map((ts) => (
+                  {[0.1, 0.25, 0.5, 1.0, 1.5].map((ts) => (
                     <button
                       key={ts}
                       onClick={() => setDebug((d) => ({ ...d, timeScale: ts }))}
                       className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
-                        debug.timeScale === ts ? 'bg-cyan-600 text-white' : 'bg-slate-800 text-slate-400'
+                        debug.timeScale === ts ? 'bg-cyan-600 text-white font-bold' : 'bg-slate-800 text-slate-400'
                       }`}
                     >
                       {ts}x
@@ -3469,43 +3613,222 @@ export function App() {
             </div>
           </aside>
 
+          {/* Center 3D Laboratory Viewport + Hands-On Equipment Toolbar */}
           <main className="flex-1 relative min-w-0">
             <PhysicsViewport
               scenarioId={scenarioId}
               resetCounter={testResetCounter}
               stepOnceCounter={stepOnceCounter}
+              labCommand={labCommand}
               debug={debug}
               onTelemetry={setTestTelemetry}
             />
-            <div className="absolute top-3 left-3 pointer-events-none bg-slate-950/85 border border-slate-700 px-3 py-1.5 rounded-lg text-xs">
-              <strong className="text-emerald-300">{currentScenario.title}</strong> ·{' '}
-              <span className="text-slate-300">{currentScenario.controlsHint}</span>
+
+            {/* Top Lab Status Header */}
+            <div className="absolute top-3 left-3 right-3 pointer-events-none flex items-start justify-between gap-3">
+              <div className="bg-slate-950/88 border border-slate-700/80 px-3.5 py-2 rounded-xl backdrop-blur max-w-xl shadow-xl">
+                <div className="text-xs font-bold text-emerald-300 flex items-center gap-2">
+                  <span>{currentScenario.title}</span>
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300">
+                    g={debug.gravityY.toFixed(1)} · μ={debug.floorFriction.toFixed(2)} · e={debug.globalRestitution.toFixed(2)}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-300 mt-0.5">{currentScenario.description}</div>
+                <div className="text-[10px] text-amber-300 font-semibold mt-0.5">
+                  조작: {currentScenario.controlsHint}
+                </div>
+              </div>
+            </div>
+
+            {/* Bottom Interactive Laboratory Equipment & Spawner Workbench */}
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-slate-950/92 border border-cyan-600/50 px-3 py-2 rounded-2xl shadow-2xl backdrop-blur flex items-center gap-1.5 flex-wrap justify-center max-w-[96%]">
+              <span className="text-[10px] font-bold text-cyan-300 px-1.5 hidden sm:inline">
+                실험 장비
+              </span>
+              <button
+                type="button"
+                onClick={() => sendLabCommand('spawn-cube')}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-sky-700 border border-slate-700 text-[11px] font-bold text-slate-100 transition"
+              >
+                📦 +큐브 5kg
+              </button>
+              <button
+                type="button"
+                onClick={() => sendLabCommand('spawn-sphere')}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-700 border border-slate-700 text-[11px] font-bold text-slate-100 transition"
+              >
+                🟠 +탄성구
+              </button>
+              <button
+                type="button"
+                onClick={() => sendLabCommand('spawn-cylinder')}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-emerald-700 border border-slate-700 text-[11px] font-bold text-slate-100 transition"
+              >
+                🛢️ +드럼통
+              </button>
+              <button
+                type="button"
+                onClick={() => sendLabCommand('spawn-tower')}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-indigo-700 border border-slate-700 text-[11px] font-bold text-slate-100 transition"
+              >
+                🏗️ +파괴타워
+              </button>
+              <div className="h-5 w-px bg-slate-700 mx-0.5" />
+              <button
+                type="button"
+                onClick={() => sendLabCommand('fire-cannon')}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 active:scale-95 border border-rose-400 text-[11px] font-black text-white shadow transition"
+              >
+                💥 16kg 강구 발사
+              </button>
+              <button
+                type="button"
+                onClick={() => sendLabCommand('radial-blast')}
+                className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 active:scale-95 border border-amber-400 text-[11px] font-black text-slate-950 shadow transition"
+              >
+                ⚡ 충격파
+              </button>
+              <button
+                type="button"
+                onClick={() => sendLabCommand('trigger-action')}
+                className="px-2.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 active:scale-95 border border-cyan-400 text-[11px] font-black text-white shadow transition"
+              >
+                🔧 장치 작동 (Space)
+              </button>
             </div>
           </main>
 
-          <aside className="w-72 bg-slate-900 border-l border-slate-800 p-3 space-y-2 text-xs font-mono shrink-0">
-            <div className="font-sans font-bold text-emerald-400 flex items-center gap-1.5 pb-1 border-b border-slate-800">
-              <Activity className="w-4 h-4" /> 엔진 텔레메트리
+          {/* Right Panel: Live Oscilloscopes + Scientific Telemetry + Impact Sensor Log */}
+          <aside className="w-80 bg-slate-900 border-l border-slate-800 p-3 flex flex-col gap-3 shrink-0 overflow-y-auto">
+            <div className="font-bold text-xs text-emerald-400 flex items-center justify-between pb-1.5 border-b border-slate-800">
+              <span className="flex items-center gap-1.5">
+                <Activity className="w-4 h-4" />
+                실시간 오실로스코프 · 계측기
+              </span>
+              <span className="font-mono text-[10px] text-slate-400">60Hz SAT</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Step Time:</span>
-              <span className="text-emerald-300">{testTelemetry.stats.stepTimeMs.toFixed(2)} ms</span>
+
+            {/* Oscilloscope 1: Total Kinetic Energy Waveform */}
+            {(() => {
+              const maxKe = Math.max(100, ...testTelemetry.keHistory);
+              const kePts = testTelemetry.keHistory
+                .map((v, i) => {
+                  const x = (i / Math.max(1, testTelemetry.keHistory.length - 1)) * 260;
+                  const y = 52 - (v / maxKe) * 46;
+                  return `${x.toFixed(1)},${y.toFixed(1)}`;
+                })
+                .join(' ');
+              const maxImp = Math.max(50, ...testTelemetry.impulseHistory);
+              return (
+                <div className="space-y-2">
+                  <div className="bg-slate-950 border border-slate-800 rounded-xl p-2 space-y-1">
+                    <div className="flex justify-between text-[10px] font-mono">
+                      <span className="text-cyan-400 font-bold">총 운동에너지 KE (J)</span>
+                      <span className="text-cyan-200">{testTelemetry.stats.totalKineticEnergy.toFixed(0)} J</span>
+                    </div>
+                    <svg viewBox="0 0 260 56" className="w-full h-14 bg-slate-900/80 rounded border border-slate-800">
+                      <line x1="0" y1="28" x2="260" y2="28" stroke="#1e293b" strokeDasharray="3 3" />
+                      <polyline
+                        fill="none"
+                        stroke="#22d3ee"
+                        strokeWidth="2"
+                        points={kePts}
+                      />
+                    </svg>
+                  </div>
+
+                  {/* Oscilloscope 2: Impact Impulse Spike Monitor */}
+                  <div className="bg-slate-950 border border-slate-800 rounded-xl p-2 space-y-1">
+                    <div className="flex justify-between text-[10px] font-mono">
+                      <span className="text-amber-400 font-bold">충돌 임펄스 스파이크 (N·s)</span>
+                      <span className="text-amber-200">최대 {testTelemetry.peakImpulseNs} N·s</span>
+                    </div>
+                    <svg viewBox="0 0 260 48" className="w-full h-12 bg-slate-900/80 rounded border border-slate-800">
+                      {testTelemetry.impulseHistory.map((v, i) => {
+                        const h = Math.max(0, (v / maxImp) * 42);
+                        const x = (i / Math.max(1, testTelemetry.impulseHistory.length)) * 260;
+                        return h > 0.5 ? (
+                          <rect
+                            key={i}
+                            x={x}
+                            y={45 - h}
+                            width="3.2"
+                            height={h}
+                            fill={v > 80 ? '#f43f5e' : '#f59e0b'}
+                          />
+                        ) : null;
+                      })}
+                    </svg>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Scientific KPI Measurement Grid */}
+            <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono">
+              <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
+                <div className="text-[9px] text-slate-500">솔버 연산 시간</div>
+                <div className="text-sm font-bold text-emerald-300">
+                  {testTelemetry.stats.stepTimeMs.toFixed(2)} ms
+                </div>
+              </div>
+              <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
+                <div className="text-[9px] text-slate-500">활성 강체 · 접촉점</div>
+                <div className="text-sm font-bold text-sky-300">
+                  {testTelemetry.bodyCount}체 · {testTelemetry.stats.contactPointCount}점
+                </div>
+              </div>
+              <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
+                <div className="text-[9px] text-slate-500">최고 속도</div>
+                <div className="text-sm font-bold text-cyan-300">
+                  {testTelemetry.maxSpeedMs.toFixed(1)} m/s
+                </div>
+              </div>
+              <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
+                <div className="text-[9px] text-slate-500">최고 도달 고도</div>
+                <div className="text-sm font-bold text-amber-300">
+                  {testTelemetry.maxAltitudeM.toFixed(2)} m
+                </div>
+              </div>
+              <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
+                <div className="text-[9px] text-slate-500">무기 RPM · 자이로 롤</div>
+                <div className="text-xs font-bold text-rose-300">
+                  {testTelemetry.weaponRpm.toFixed(0)} · {testTelemetry.playerRollDeg.toFixed(1)}°
+                </div>
+              </div>
+              <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
+                <div className="text-[9px] text-slate-500">파단된 조인트</div>
+                <div className="text-sm font-bold text-purple-300">
+                  {testTelemetry.brokenJointCount} 개
+                </div>
+              </div>
             </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Contacts:</span>
-              <span>{testTelemetry.stats.contactPointCount} pts</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Total KE:</span>
-              <span className="text-cyan-300">{testTelemetry.stats.totalKineticEnergy.toFixed(0)} J</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Gyro Roll:</span>
-              <span className="text-amber-300">{testTelemetry.playerRollDeg.toFixed(1)}°</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Weapon RPM:</span>
-              <span className="text-red-400">{testTelemetry.weaponRpm.toFixed(0)} RPM</span>
+
+            {/* Live Impact Sensor Log */}
+            <div className="flex-1 bg-slate-950 border border-slate-800 rounded-xl p-2.5 flex flex-col min-h-[140px]">
+              <div className="text-[11px] font-bold text-amber-400 flex items-center gap-1.5 mb-2">
+                <Flame className="w-3.5 h-3.5" />
+                실시간 충격 센서 로그
+              </div>
+              {testTelemetry.recentImpacts.length === 0 ? (
+                <div className="text-[11px] text-slate-500 text-center my-auto">
+                  강구를 발사하거나 물체를 투하하면 실시간 충돌 임펄스(N·s)가 여기에 기록됩니다.
+                </div>
+              ) : (
+                <div className="space-y-1 font-mono text-[10px] overflow-y-auto">
+                  {testTelemetry.recentImpacts.map((imp, idx) => (
+                    <div
+                      key={idx}
+                      className="flex items-center justify-between bg-slate-900 px-2 py-1 rounded border border-slate-800 gap-1"
+                    >
+                      <span className="truncate text-slate-300">
+                        [{imp.time}] {imp.label}
+                      </span>
+                      <span className="text-amber-300 font-bold shrink-0">{imp.impulse} N·s</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </aside>
         </div>
