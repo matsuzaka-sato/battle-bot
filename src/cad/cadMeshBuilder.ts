@@ -932,7 +932,7 @@ export function buildCADRobotMeshes(
   // Exact geometry for flush-closing sloped flipper (Hinge -> Front Nose extending past chassis at floor level!)
   const flipperHingeLocal = new THREE.Vector3(0, h * 0.42, l * 0.1);
   const flipperNoseZ = -(l * 0.5 + 0.42 * ws);
-  const flipperNoseY = -(wr - 0.055);
+  const flipperNoseY = -(wr - 0.085);
   const flipperDz = flipperHingeLocal.z - flipperNoseZ;
   const flipperDy = flipperHingeLocal.y - flipperNoseY;
   const flipperLen = Math.hypot(flipperDz, flipperDy);
@@ -2636,6 +2636,7 @@ export function buildCADRobotMeshes(
       const grp = isPrimaryRoot ? weaponGroup : new THREE.Group();
       if (isPrimaryRoot) {
         weaponAnchorLocal.set(jSpec.pivot[0], jSpec.pivot[1], jSpec.pivot[2]);
+        grp.scale.setScalar(ws);
       } else {
         grp.position.set(jSpec.pivot[0], jSpec.pivot[1], jSpec.pivot[2]);
       }
@@ -2664,6 +2665,7 @@ export function buildCADRobotMeshes(
           weaponTipRotor = grp;
         }
       } else {
+        grp.scale.setScalar(ws);
         chassisGroup.add(grp);
       }
     }
@@ -2703,10 +2705,10 @@ export function buildCADRobotMeshes(
 
     // 6. Front Hardened Steel Wedge Lip
     const lip = new THREE.Mesh(
-      createWedgeGeometry(armW * 1.04, 0.075, 0.26),
+      createWedgeGeometry(armW * 1.04, 0.06, 0.24),
       M('steel-machined', true)
     );
-    lip.position.set(0, -0.01, -(flipperLen + 0.11));
+    lip.position.set(0, -0.005, -(flipperLen + 0.09));
     lip.castShadow = true;
     flipArmPivot.add(lip);
 
@@ -2755,9 +2757,9 @@ export function buildCADRobotMeshes(
       weaponGroup.add(bolt);
     }
   } else if (bp.weaponType === 'vertical-drum') {
-    weaponAnchorLocal.set(0, 0.08, -(l * 0.5 - 0.04));
+    const drumR = 0.32 * ws;
+    weaponAnchorLocal.set(0, Math.max(0.08, drumR - wr + 0.08), -(l * 0.5 - 0.04));
     const drumW = w * 0.44 * ws;
-    const drumR = Math.min(0.32 * ws, wr * 0.72);
 
     const drumCore = new THREE.Mesh(
       new THREE.CylinderGeometry(drumR, drumR, drumW, 24),
@@ -2810,8 +2812,8 @@ export function buildCADRobotMeshes(
     }
   } else if (bp.weaponType === 'vertical-saw') {
     // VIPER SAW: Large Circular Weight-Relieved Saw Disc with 16 Curved Raptor Teeth!
-    weaponAnchorLocal.set(0, 0.2, -(l * 0.5 - 0.05));
-    const sawR = Math.min(0.46 * ws, wr * 0.98);
+    const sawR = 0.46 * ws;
+    weaponAnchorLocal.set(0, Math.max(0.2, sawR - wr + 0.14), -(l * 0.5 - 0.05));
 
     // Circular Disc with 4 Triangular Weight-Relief Cutouts!
     const discShape = new THREE.Shape();
@@ -2876,8 +2878,8 @@ export function buildCADRobotMeshes(
     }
   } else if (bp.weaponType === 'fullbody-spinner') {
     // VORTEX RING: 360° Heavy Steel Perimeter Ring Spinner + 8 Large Chamfered Impact Teeth!
-    weaponAnchorLocal.set(0, 0.04, 0);
-    const ringR = (Math.max(w, l) * 0.56 + 0.34) * ws;
+    weaponAnchorLocal.set(0, -0.02, 0);
+    const ringR = (Math.max(w, l) * 0.56 + 0.38) * ws;
 
     const outerRing = new THREE.Mesh(
       new THREE.TorusGeometry(ringR, 0.105, 10, 32),

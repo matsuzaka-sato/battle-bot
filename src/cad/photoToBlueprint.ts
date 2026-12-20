@@ -1194,7 +1194,7 @@ export function buildDetailedPartsList(
       { id: 'wpn-saw-teeth-q4', name: '원형 톱날 4사분면 후크 이빨(x4)', partGroup: 'weapon', primitive: 'drum-tooth', materialSlot: 'chrome-piston', size: [0.08, 0.14, 0.14], position: [0, cy + 0.14, sawZ + sawR] }
     );
   } else if (bp.weaponType === 'fullbody-spinner') {
-    const ringR = (Math.max(w, l) * 0.56 + 0.34) * ws;
+    const ringR = (Math.max(w, l) * 0.56 + 0.38) * ws;
     parts.push(
       { id: 'wpn-ring-outer', name: '360° 외곽 중량 토러스 강철 링', partGroup: 'weapon', primitive: 'torus-ring', materialSlot: 'steel-machined', size: [ringR * 2, 0.22, ringR * 2], position: [0, cy + 0.06, 0] },
       { id: 'wpn-ring-neon', name: '360° 링 상부 광파이프 에너지 림', partGroup: 'weapon', primitive: 'torus-ring', materialSlot: 'accent-neon', size: [ringR * 1.92, 0.05, ringR * 1.92], position: [0, cy + 0.18, 0] },

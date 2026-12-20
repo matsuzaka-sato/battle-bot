@@ -21,7 +21,8 @@ function buildFreeformWeaponColliders(
   tag: string,
   idPrefix: string,
   fallbackColor: string,
-  wheelRadius: number
+  wheelRadius: number,
+  weaponScale: number = 1.0
 ) {
   interface CandidateCollider {
     id: string;
@@ -42,12 +43,12 @@ function buildFreeformWeaponColliders(
     for (let i = 0; i < jSpec.parts.length; i++) {
       const p = jSpec.parts[i];
       const bb = measureBlockBounds(p);
-      const cx = offset.x + (bb.minX + bb.maxX) * 0.5;
-      let cy = offset.y + (bb.minY + bb.maxY) * 0.5;
-      const cz = offset.z + (bb.minZ + bb.maxZ) * 0.5;
-      const hx = Math.max(0.07, Math.min(0.95, (bb.maxX - bb.minX) * 0.5));
-      const hy = Math.max(0.07, Math.min(0.38, (bb.maxY - bb.minY) * 0.5));
-      const hz = Math.max(0.07, Math.min(1.15, (bb.maxZ - bb.minZ) * 0.5));
+      const cx = (offset.x + (bb.minX + bb.maxX) * 0.5) * weaponScale;
+      let cy = (offset.y + (bb.minY + bb.maxY) * 0.5) * weaponScale;
+      const cz = (offset.z + (bb.minZ + bb.maxZ) * 0.5) * weaponScale;
+      const hx = Math.max(0.07, Math.min(1.25, (bb.maxX - bb.minX) * 0.5 * weaponScale));
+      const hy = Math.max(0.07, Math.min(0.5, (bb.maxY - bb.minY) * 0.5 * weaponScale));
+      const hz = Math.max(0.07, Math.min(1.45, (bb.maxZ - bb.minZ) * 0.5 * weaponScale));
       if (cy - hy < minAllowedLocalY) {
         cy = minAllowedLocalY + hy;
       }
@@ -216,23 +217,50 @@ export function spawnCADBlueprintArena(
   const ws = bp.weaponScale;
 
   // Bottom of chassis collider reaches -wr so wheels rest cleanly on y = 0.000m!
-  const hullColliders = [
-    {
-      id: 'cad-hull',
-      shape: createBoxShape(
-        bp.weaponType === 'fullbody-spinner' ? w * 0.44 : w * 0.5 + ww * 0.45,
-        wr,
-        bp.weaponType === 'fullbody-spinner' ? l * 0.44 : l * 0.5
-      ),
-      localPosition: Vec3.zero(),
-      localOrientation: Quat.identity(),
-      mass: bp.massKg,
-      friction: 0.06, // low rolling friction; DifferentialDrive handles crisp tire grip!
-      restitution: 0.05,
-      tag: 'player-chassis',
-      color: bp.palette.primary,
-    },
-  ];
+  const hullColliders =
+    bp.weaponType === 'pneumatic-flipper'
+      ? [
+          // Open center front bay for flipper ramp + rear engine core + twin side pontoons
+          {
+            id: 'cad-hull',
+            shape: createBoxShape(w * 0.5 + ww * 0.45, wr, l * 0.3),
+            localPosition: new Vec3(0, 0, l * 0.2),
+            localOrientation: Quat.identity(),
+            mass: bp.massKg * 0.65,
+            friction: 0.06,
+            restitution: 0.05,
+            tag: 'player-chassis',
+            color: bp.palette.primary,
+          },
+          ...([-1, 1] as const).map((side) => ({
+            id: side < 0 ? 'cad-pontoon-l' : 'cad-pontoon-r',
+            shape: createBoxShape(w * 0.14 + ww * 0.22, wr, l * 0.5),
+            localPosition: new Vec3(side * (w * 0.36 + ww * 0.22), 0, 0),
+            localOrientation: Quat.identity(),
+            mass: bp.massKg * 0.175,
+            friction: 0.06,
+            restitution: 0.05,
+            tag: 'player-chassis',
+            color: bp.palette.primary,
+          })),
+        ]
+      : [
+          {
+            id: 'cad-hull',
+            shape: createBoxShape(
+              bp.weaponType === 'fullbody-spinner' ? w * 0.44 : w * 0.5 + ww * 0.45,
+              wr,
+              bp.weaponType === 'fullbody-spinner' ? l * 0.44 : l * 0.5
+            ),
+            localPosition: Vec3.zero(),
+            localOrientation: Quat.identity(),
+            mass: bp.massKg,
+            friction: 0.06, // low rolling friction; DifferentialDrive handles crisp tire grip!
+            restitution: 0.05,
+            tag: 'player-chassis',
+            color: bp.palette.primary,
+          },
+        ];
 
   // Low-CG Rear Counterweight Ballast for front-heavy spinning weapons (Blade / Drum / Saw)
   // Counterbalances front overhang so CoM stays centered between all 4 wheels -> ZERO nose-dive & bouncing!
@@ -335,7 +363,8 @@ export function spawnCADBlueprintArena(
       'player-weapon',
       'pw-ff',
       bp.palette.accent,
-      wr
+      wr,
+      ws
     );
 
     const axVec = new Vec3(rootJ.axis[0], rootJ.axis[1], rootJ.axis[2]);
@@ -408,13 +437,13 @@ export function spawnCADBlueprintArena(
   } else if (bp.weaponType === 'pneumatic-flipper') {
     weaponAnchor = new Vec3(0, h * 0.42, l * 0.1);
     const flipperDz = l * 0.6 + 0.42 * ws;
-    const flipperDy = h * 0.42 + wr - 0.055;
+    const flipperDy = h * 0.42 + wr - 0.085;
     const armLen = Math.hypot(flipperDz, flipperDy);
     const slopeRad = Math.atan2(flipperDy, flipperDz);
     const armW = w * 0.5 * ws;
     const slopeQuat = Quat.fromAxisAngle(Vec3.unitX(), -slopeRad);
-    const lipLen = 0.26;
-    const lipCenterDist = armLen + lipLen * 0.42;
+    const lipLen = 0.24;
+    const lipCenterDist = armLen + lipLen * 0.35;
 
     playerWeaponBody = world.addBody(
       new RigidBody({
@@ -430,7 +459,7 @@ export function spawnCADBlueprintArena(
         colliders: [
           {
             id: 'pw-flipper-deck',
-            shape: createBoxShape(armW * 0.5, 0.055, armLen * 0.5),
+            shape: createBoxShape(armW * 0.5, 0.048, armLen * 0.5),
             localPosition: new Vec3(
               0,
               -0.5 * armLen * Math.sin(slopeRad),
@@ -445,7 +474,7 @@ export function spawnCADBlueprintArena(
           },
           {
             id: 'pw-flipper-lip',
-            shape: createWedgeShape(armW * 0.52, 0.045, lipLen * 0.5),
+            shape: createWedgeShape(armW * 0.52, 0.032, lipLen * 0.5),
             localPosition: new Vec3(
               0,
               -lipCenterDist * Math.sin(slopeRad),
@@ -529,9 +558,8 @@ export function spawnCADBlueprintArena(
       gyroCoupling: 0.14,
     });
   } else if (bp.weaponType === 'vertical-drum') {
-    // Balanced 5.5kg drum with >= 0.20m safe floor clearance + pre-spun omega so ZERO floor-slap hopping!
-    const safeDrumR = Math.min(0.32 * ws, wr * 0.72);
-    weaponAnchor = new Vec3(0, 0.08, -(l * 0.5 - 0.04));
+    const safeDrumR = 0.32 * ws;
+    weaponAnchor = new Vec3(0, Math.max(0.08, safeDrumR - wr + 0.08), -(l * 0.5 - 0.04));
     playerWeaponBody = world.addBody(
       new RigidBody({
         id: 'player-weapon',
@@ -581,14 +609,14 @@ export function spawnCADBlueprintArena(
     });
   } else if (bp.weaponType === 'vertical-saw') {
     // VIPER SAW: Large high-torque narrow circular saw disc slicing vertically between front pods
-    const sawR = Math.min(0.46 * ws, wr * 0.98);
-    weaponAnchor = new Vec3(0, 0.2, -(l * 0.5 - 0.05));
+    const sawR = 0.46 * ws;
+    weaponAnchor = new Vec3(0, Math.max(0.2, sawR - wr + 0.14), -(l * 0.5 - 0.05));
     playerWeaponBody = world.addBody(
       new RigidBody({
         id: 'player-weapon',
         label: `${bp.name} Circular Saw`,
         position: playerChassis.position.add(weaponAnchor),
-        angularVelocity: new Vec3(31, 0, 0),
+        angularVelocity: new Vec3(18, 0, 0),
         inertiaScale: 1.5,
         linearDamping: 0.04,
         angularDamping: 0.01,
@@ -618,29 +646,29 @@ export function spawnCADBlueprintArena(
       localAxisA: Vec3.unitX(),
       localAxisB: Vec3.unitX(),
       enableMotor: true,
-      motorSpeed: 31,
-      maxMotorTorque: 240,
+      motorSpeed: 18,
+      maxMotorTorque: 360,
     });
     world.addJoint(playerWeaponJoint);
     playerSpinner = new SpinWeaponController({
       chassis: playerChassis,
       weaponBody: playerWeaponBody,
       joint: playerWeaponJoint,
-      targetOmega: 31,
-      maxTorque: 240,
+      targetOmega: 18,
+      maxTorque: 360,
       gyroCoupling: 0.18,
     });
   } else if (bp.weaponType === 'fullbody-spinner') {
     // VORTEX RING: 360° Full-Body Perimeter Ring Spinner (8 overlapping segments, zero gaps, shields all wheels!)
-    weaponAnchor = new Vec3(0, 0.04, 0);
-    const ringR = (Math.max(w, l) * 0.56 + 0.34) * ws;
+    weaponAnchor = new Vec3(0, -0.02, 0);
+    const ringR = (Math.max(w, l) * 0.56 + 0.38) * ws;
     const segLen = ringR * 0.86;
     const ringColliders = [];
     for (let i = 0; i < 8; i++) {
       const ang = (i * Math.PI) / 4;
       ringColliders.push({
         id: `pw-ring-seg-${i}`,
-        shape: createBoxShape(segLen * 0.5, 0.13, 0.11),
+        shape: createBoxShape(segLen * 0.5, 0.15, 0.11),
         localPosition: new Vec3(Math.sin(ang) * ringR, 0, Math.cos(ang) * ringR),
         localOrientation: Quat.fromAxisAngle(Vec3.unitY(), ang),
         mass: 1.5,
@@ -1188,23 +1216,49 @@ export function spawnCADBlueprintArena(
     const ews = enemyBp.weaponScale;
     const facePlayerQuat = Quat.fromAxisAngle(Vec3.unitY(), Math.PI); // faces +Z (toward player!)
 
-    const eHullColliders = [
-      {
-        id: 'enemy-hull',
-        shape: createBoxShape(
-          enemyBp.weaponType === 'fullbody-spinner' ? ew * 0.44 : ew * 0.5 + eww * 0.45,
-          ewr,
-          enemyBp.weaponType === 'fullbody-spinner' ? el * 0.44 : el * 0.5
-        ),
-        localPosition: Vec3.zero(),
-        localOrientation: Quat.identity(),
-        mass: enemyBp.massKg,
-        friction: 0.06,
-        restitution: 0.05,
-        tag: 'enemy-chassis',
-        color: enemyBp.palette.primary,
-      },
-    ];
+    const eHullColliders =
+      enemyBp.weaponType === 'pneumatic-flipper'
+        ? [
+            {
+              id: 'enemy-hull',
+              shape: createBoxShape(ew * 0.5 + eww * 0.45, ewr, el * 0.3),
+              localPosition: new Vec3(0, 0, el * 0.2),
+              localOrientation: Quat.identity(),
+              mass: enemyBp.massKg * 0.65,
+              friction: 0.06,
+              restitution: 0.05,
+              tag: 'enemy-chassis',
+              color: enemyBp.palette.primary,
+            },
+            ...([-1, 1] as const).map((side) => ({
+              id: side < 0 ? 'enemy-pontoon-l' : 'enemy-pontoon-r',
+              shape: createBoxShape(ew * 0.14 + eww * 0.22, ewr, el * 0.5),
+              localPosition: new Vec3(side * (ew * 0.36 + eww * 0.22), 0, 0),
+              localOrientation: Quat.identity(),
+              mass: enemyBp.massKg * 0.175,
+              friction: 0.06,
+              restitution: 0.05,
+              tag: 'enemy-chassis',
+              color: enemyBp.palette.primary,
+            })),
+          ]
+        : [
+            {
+              id: 'enemy-hull',
+              shape: createBoxShape(
+                enemyBp.weaponType === 'fullbody-spinner' ? ew * 0.44 : ew * 0.5 + eww * 0.45,
+                ewr,
+                enemyBp.weaponType === 'fullbody-spinner' ? el * 0.44 : el * 0.5
+              ),
+              localPosition: Vec3.zero(),
+              localOrientation: Quat.identity(),
+              mass: enemyBp.massKg,
+              friction: 0.06,
+              restitution: 0.05,
+              tag: 'enemy-chassis',
+              color: enemyBp.palette.primary,
+            },
+          ];
     if (
       enemyBp.weaponType === 'horizontal-spinner' ||
       enemyBp.weaponType === 'vertical-drum' ||
@@ -1284,13 +1338,13 @@ export function spawnCADBlueprintArena(
     if (enemyBp.weaponType === 'pneumatic-flipper') {
       eAnchor = new Vec3(0, eh * 0.42, el * 0.1);
       const flipperDz = el * 0.6 + 0.42 * ews;
-      const flipperDy = eh * 0.42 + ewr - 0.055;
+      const flipperDy = eh * 0.42 + ewr - 0.085;
       const armLen = Math.hypot(flipperDz, flipperDy);
       const slopeRad = Math.atan2(flipperDy, flipperDz);
       const armW = ew * 0.5 * ews;
       const slopeQuat = Quat.fromAxisAngle(Vec3.unitX(), -slopeRad);
-      const lipLen = 0.26;
-      const lipCenterDist = armLen + lipLen * 0.42;
+      const lipLen = 0.24;
+      const lipCenterDist = armLen + lipLen * 0.35;
       enemyWeaponBody = world.addBody(
         new RigidBody({
           id: 'enemy-weapon',
@@ -1304,7 +1358,7 @@ export function spawnCADBlueprintArena(
           colliders: [
             {
               id: 'ew-flipper',
-              shape: createBoxShape(armW * 0.5, 0.055, armLen * 0.5),
+              shape: createBoxShape(armW * 0.5, 0.048, armLen * 0.5),
               localPosition: new Vec3(0, -0.5 * armLen * Math.sin(slopeRad), -0.5 * armLen * Math.cos(slopeRad)),
               localOrientation: slopeQuat,
               mass: 6.5,
@@ -1315,7 +1369,7 @@ export function spawnCADBlueprintArena(
             },
             {
               id: 'ew-flipper-lip',
-              shape: createWedgeShape(armW * 0.52, 0.045, lipLen * 0.5),
+              shape: createWedgeShape(armW * 0.52, 0.032, lipLen * 0.5),
               localPosition: new Vec3(0, -lipCenterDist * Math.sin(slopeRad), -lipCenterDist * Math.cos(slopeRad)),
               localOrientation: slopeQuat,
               mass: 2.0,
@@ -1344,10 +1398,14 @@ export function spawnCADBlueprintArena(
       });
     } else if (enemyBp.weaponType === 'vertical-drum' || enemyBp.weaponType === 'vertical-saw') {
       const isSaw = enemyBp.weaponType === 'vertical-saw';
-      const r = isSaw ? Math.min(0.46 * ews, ewr * 0.98) : Math.min(0.32 * ews, ewr * 0.72);
-      const eOmega = isSaw ? 31 : 42;
-      const eTorque = isSaw ? 240 : 150;
-      eAnchor = new Vec3(0, isSaw ? 0.2 : 0.08, -(el * 0.5 - 0.04));
+      const r = isSaw ? 0.46 * ews : 0.32 * ews;
+      const eOmega = isSaw ? 18 : 42;
+      const eTorque = isSaw ? 360 : 150;
+      eAnchor = new Vec3(
+        0,
+        isSaw ? Math.max(0.2, r - ewr + 0.14) : Math.max(0.08, r - ewr + 0.08),
+        -(el * 0.5 - 0.04)
+      );
       enemyWeaponBody = world.addBody(
         new RigidBody({
           id: 'enemy-weapon',
@@ -1396,15 +1454,15 @@ export function spawnCADBlueprintArena(
         gyroCoupling: 0.18,
       });
     } else if (enemyBp.weaponType === 'fullbody-spinner') {
-      eAnchor = new Vec3(0, 0.04, 0);
-      const ringR = (Math.max(ew, el) * 0.56 + 0.34) * ews;
+      eAnchor = new Vec3(0, -0.02, 0);
+      const ringR = (Math.max(ew, el) * 0.56 + 0.38) * ews;
       const segLen = ringR * 0.86;
       const cols = [];
       for (let i = 0; i < 8; i++) {
         const ang = (i * Math.PI) / 4;
         cols.push({
           id: `ew-ring-${i}`,
-          shape: createBoxShape(segLen * 0.5, 0.13, 0.11),
+          shape: createBoxShape(segLen * 0.5, 0.15, 0.11),
           localPosition: new Vec3(Math.sin(ang) * ringR, 0, Math.cos(ang) * ringR),
           localOrientation: Quat.fromAxisAngle(Vec3.unitY(), ang),
           mass: 1.5,
@@ -1522,7 +1580,8 @@ export function spawnCADBlueprintArena(
               'enemy-weapon',
               'ew-ff',
               enemyBp.palette.accent,
-              ewr
+              ewr,
+              ews
             )
           : [
               {

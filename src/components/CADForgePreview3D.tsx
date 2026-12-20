@@ -232,7 +232,7 @@ export const CADForgePreview3D: React.FC<CADForgePreview3DProps> = ({
         const target = active ? 0.45 + Math.sin(t * 3.2) * 0.55 : 0.1;
         built.weaponGroup.rotation.x += (target - built.weaponGroup.rotation.x) * 0.22;
       } else if (blueprint.weaponType === 'vertical-saw' || blueprint.weaponType === 'twin-vertical-disc') {
-        built.weaponGroup.rotation.x += active ? 0.26 : 0;
+        built.weaponGroup.rotation.x += active ? 0.18 : 0;
       } else if (blueprint.weaponType === 'hydraulic-crusher') {
         const target = active ? 0.2 + Math.sin(t * 3.8) * 0.55 : 0.45;
         built.weaponGroup.rotation.x += (target - built.weaponGroup.rotation.x) * 0.22;
