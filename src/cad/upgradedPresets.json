@@ -1,0 +1,2901 @@
+{
+  "apex-flipper": {
+    "engineeringAnalysis": "The APEX FLIPPER is a heavy-duty pneumatic flipper robot characterized by a low-profile, sloped wedge chassis designed to get underneath opponents. The primary weapon is a large, rear-hinged flipper plate powered by dual high-pressure pneumatic cylinders mounted centrally. The chassis features complex, multi-faceted armor panels with a gunmetal finish and distinct cyan-colored recessed accents. The drive system utilizes four large, high-traction combat wheels with deep treads, mounted on independent axles. The center of mass is kept low and central to maintain stability during the violent upward acceleration of the flipper. Structural integrity is reinforced through bolted armor plates and internal ribbing visible in the open weapon bay. The front wedge is segmented to allow the flipper plate to sit flush with the floor, maximizing the 'ground game' advantage.",
+    "robotName": "APEX FLIPPER",
+    "notes": "강력한 듀얼 실린더 공압 시스템과 저중심 경사 장갑을 갖춘 고성능 플리퍼 로봇",
+    "primaryHex": "#4b5563",
+    "secondaryHex": "#06b6d4",
+    "accentHex": "#1f2937",
+    "finish": "brushed-gunmetal",
+    "chassisWidth": 1.75,
+    "chassisHeight": 0.65,
+    "chassisLength": 2.2,
+    "analysisChecklist": [
+      "① 차체 윤곽·비율: 전면 웨지형 경사 장갑과 4륜 구동의 와이드한 스탠스 구현",
+      "② 장갑·구조 설계: 다각형 돌출 장갑판과 볼트 결합 디테일, 내부 프레임 노출 반영",
+      "③ 구동부·바퀴 설계: 깊은 트레드의 대형 오프로드형 전투 바퀴 4개 배치",
+      "④ 무기 관절·리치 설계: 후방 힌지 방식의 대형 플리퍼 판과 듀얼 공압 실린더 메커니즘",
+      "⑤ 재질·색상 포인트: 건메탈 베이스에 시안(Cyan) 포인트 컬러 및 금속 질감 강조"
+    ],
+    "chassisBlocks": [
+      {
+        "id": "main-hull-base",
+        "name": "중앙 하부 프레임",
+        "primitive": "extrude-polygon",
+        "structuralCategory": "steel-armor",
+        "position": [
+          0,
+          -0.1,
+          0.1
+        ],
+        "size": [
+          1.2,
+          0.4,
+          1.8
+        ],
+        "polygonPlane": "yz",
+        "polygon2d": [
+          [
+            -0.9,
+            -0.2
+          ],
+          [
+            1.1,
+            -0.2
+          ],
+          [
+            1.0,
+            0.3
+          ],
+          [
+            0.2,
+            0.4
+          ],
+          [
+            -0.8,
+            0.1
+          ]
+        ],
+        "extrudeDepth": 1.1,
+        "hexColor": "#1f2937",
+        "mirrorX": false
+      },
+      {
+        "id": "side-armor-pod",
+        "name": "측면 다각형 장갑 포드",
+        "primitive": "extrude-polygon",
+        "structuralCategory": "reinforced-composite",
+        "position": [
+          0.65,
+          0.05,
+          0.2
+        ],
+        "size": [
+          0.4,
+          0.5,
+          1.5
+        ],
+        "polygonPlane": "yz",
+        "polygon2d": [
+          [
+            -0.7,
+            -0.25
+          ],
+          [
+            0.8,
+            -0.25
+          ],
+          [
+            0.7,
+            0.25
+          ],
+          [
+            0.0,
+            0.35
+          ],
+          [
+            -0.6,
+            0.1
+          ]
+        ],
+        "extrudeDepth": 0.35,
+        "hexColor": "#4b5563",
+        "mirrorX": true
+      },
+      {
+        "id": "cyan-accent-recess",
+        "name": "측면 시안 포인트 패널",
+        "primitive": "trapezoid-prism",
+        "structuralCategory": "decorative",
+        "position": [
+          0.83,
+          0.1,
+          0.3
+        ],
+        "size": [
+          0.02,
+          0.3,
+          0.8
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "hexColor": "#06b6d4",
+        "mirrorX": true
+      },
+      {
+        "id": "front-wedge-fixed-l",
+        "name": "전면 고정 웨지 좌우",
+        "primitive": "wedge",
+        "structuralCategory": "steel-armor",
+        "position": [
+          0.6,
+          -0.15,
+          -0.85
+        ],
+        "size": [
+          0.45,
+          0.3,
+          0.6
+        ],
+        "rotation": [
+          0,
+          3.14159,
+          0
+        ],
+        "hexColor": "#4b5563",
+        "mirrorX": true
+      },
+      {
+        "id": "rear-sloped-armor",
+        "name": "후면 경사 장갑",
+        "primitive": "wedge",
+        "structuralCategory": "steel-armor",
+        "position": [
+          0,
+          0.1,
+          1.0
+        ],
+        "size": [
+          1.3,
+          0.4,
+          0.5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "hexColor": "#4b5563",
+        "mirrorX": false
+      },
+      {
+        "id": "piston-mount-block",
+        "name": "실린더 하부 마운트",
+        "primitive": "hex-prism",
+        "structuralCategory": "mechanical-mount",
+        "position": [
+          0.25,
+          -0.05,
+          0.1
+        ],
+        "size": [
+          0.15,
+          0.2,
+          0.15
+        ],
+        "rotation": [
+          1.5708,
+          0,
+          0
+        ],
+        "hexColor": "#374151",
+        "mirrorX": true
+      },
+      {
+        "id": "internal-motor-housing",
+        "name": "내부 구동 모터 하우징",
+        "primitive": "cylinder",
+        "structuralCategory": "internal-component",
+        "position": [
+          0,
+          0.15,
+          0.4
+        ],
+        "size": [
+          0.35,
+          0.4,
+          0.35
+        ],
+        "rotation": [
+          0,
+          0,
+          1.5708
+        ],
+        "hexColor": "#111827",
+        "mirrorX": false
+      },
+      {
+        "id": "side-vent-grille",
+        "name": "측면 냉각 그릴",
+        "primitive": "vent-grille",
+        "structuralCategory": "decorative",
+        "position": [
+          0.83,
+          0.2,
+          0.6
+        ],
+        "size": [
+          0.01,
+          0.2,
+          0.3
+        ],
+        "hexColor": "#1f2937",
+        "mirrorX": true
+      },
+      {
+        "id": "armor-bolt-row-1",
+        "name": "장갑 고정 볼트 열",
+        "primitive": "cylinder",
+        "structuralCategory": "fastener",
+        "position": [
+          0.84,
+          0.35,
+          0.1
+        ],
+        "size": [
+          0.03,
+          0.01,
+          0.03
+        ],
+        "rotation": [
+          0,
+          0,
+          1.5708
+        ],
+        "hexColor": "#9ca3af",
+        "mirrorX": true
+      },
+      {
+        "id": "axle-front",
+        "name": "전륜 차축",
+        "primitive": "cylinder",
+        "structuralCategory": "structural-steel",
+        "position": [
+          0.7,
+          0,
+          -0.4
+        ],
+        "size": [
+          0.1,
+          0.4,
+          0.1
+        ],
+        "rotation": [
+          0,
+          0,
+          1.5708
+        ],
+        "hexColor": "#374151",
+        "mirrorX": true
+      },
+      {
+        "id": "axle-rear",
+        "name": "후륜 차축",
+        "primitive": "cylinder",
+        "structuralCategory": "structural-steel",
+        "position": [
+          0.7,
+          0,
+          0.8
+        ],
+        "size": [
+          0.1,
+          0.4,
+          0.1
+        ],
+        "rotation": [
+          0,
+          0,
+          1.5708
+        ],
+        "hexColor": "#374151",
+        "mirrorX": true
+      }
+    ],
+    "wheels": [
+      {
+        "id": "wheel-front",
+        "x": 0.85,
+        "y": 0,
+        "z": -0.4,
+        "radius": 0.42,
+        "width": 0.32,
+        "kind": "combat-wheel",
+        "rimHex": "#1f2937",
+        "mirrorX": true
+      },
+      {
+        "id": "wheel-rear",
+        "x": 0.85,
+        "y": 0,
+        "z": 0.8,
+        "radius": 0.42,
+        "width": 0.32,
+        "kind": "combat-wheel",
+        "rimHex": "#1f2937",
+        "mirrorX": true
+      }
+    ],
+    "weaponJoints": [
+      {
+        "id": "flipper-hinge",
+        "name": "플리퍼 메인 힌지",
+        "parentId": "chassis",
+        "motion": "swing",
+        "pivot": [
+          0,
+          0.45,
+          0.7
+        ],
+        "axis": [
+          1,
+          0,
+          0
+        ],
+        "speed": 25,
+        "limits": [
+          -0.1,
+          1.2
+        ],
+        "restAngle": 0,
+        "strikeDir": 1,
+        "parts": [
+          {
+            "id": "flipper-plate-main",
+            "name": "메인 플리퍼 플레이트",
+            "primitive": "extrude-polygon",
+            "position": [
+              0,
+              -0.1,
+              -0.8
+            ],
+            "size": [
+              0.8,
+              0.1,
+              1.6
+            ],
+            "polygonPlane": "xz",
+            "polygon2d": [
+              [
+                -0.4,
+                -0.8
+              ],
+              [
+                0.4,
+                -0.8
+              ],
+              [
+                0.4,
+                0.8
+              ],
+              [
+                -0.4,
+                0.8
+              ]
+            ],
+            "extrudeDepth": 0.08,
+            "hexColor": "#4b5563"
+          },
+          {
+            "id": "flipper-side-wall",
+            "name": "플리퍼 측면 보강벽",
+            "primitive": "trapezoid-prism",
+            "position": [
+              0.38,
+              0.1,
+              -0.4
+            ],
+            "size": [
+              0.05,
+              0.3,
+              1.2
+            ],
+            "rotation": [
+              0,
+              0,
+              0
+            ],
+            "hexColor": "#4b5563",
+            "mirrorX": true
+          },
+          {
+            "id": "flipper-cyan-trim",
+            "name": "플리퍼 시안 트림",
+            "primitive": "neon-strip",
+            "position": [
+              0.41,
+              0.2,
+              -0.4
+            ],
+            "size": [
+              0.01,
+              0.05,
+              1.0
+            ],
+            "hexColor": "#06b6d4",
+            "mirrorX": true
+          },
+          {
+            "id": "piston-rod-upper",
+            "name": "실린더 로드 상부",
+            "primitive": "cylinder",
+            "position": [
+              0.25,
+              -0.1,
+              -0.3
+            ],
+            "size": [
+              0.06,
+              0.6,
+              0.06
+            ],
+            "rotation": [
+              0.8,
+              0,
+              0
+            ],
+            "hexColor": "#e5e7eb",
+            "mirrorX": true
+          },
+          {
+            "id": "flipper-tip-beveled",
+            "name": "플리퍼 선단 베벨",
+            "primitive": "wedge",
+            "position": [
+              0,
+              -0.12,
+              -1.6
+            ],
+            "size": [
+              0.8,
+              0.05,
+              0.2
+            ],
+            "rotation": [
+              0,
+              3.14159,
+              0
+            ],
+            "hexColor": "#9ca3af"
+          },
+          {
+            "id": "flipper-internal-rib",
+            "name": "플리퍼 내부 리브",
+            "primitive": "truss-plate",
+            "position": [
+              0,
+              0.05,
+              -0.4
+            ],
+            "size": [
+              0.6,
+              0.15,
+              1.0
+            ],
+            "hexColor": "#1f2937"
+          }
+        ]
+      }
+    ]
+  },
+  "obsidian-reaper": {
+    "engineeringAnalysis": "The OBSIDIAN REAPER features a low-profile, faceted 'stealth' chassis designed to deflect vertical impacts and minimize catch points. The armor is composed of interlocking matte-black plates with recessed red LED channels for aesthetic intimidation. Mechanically, it utilizes a 4WD wide-track configuration with exposed off-road tires and visible suspension linkages, providing high traction and stability. The primary weapon is a massive, high-inertia horizontal bar spinner mounted on a reinforced central pylon. The pylon extends forward to ensure the blade's 1.7m sweep clears the front wheels and chassis, maximizing reach. The center of mass is kept low and central to prevent gyroscopic instability during high-speed weapon engagement. The blade itself is a chamfered tool-steel bar designed for kinetic energy transfer and structural durability.",
+    "robotName": "OBSIDIAN REAPER",
+    "notes": "전면 돌출형 수평 회전 블레이드와 다면체 경사 장갑을 갖춘 4륜 구동 전투 로봇",
+    "primaryHex": "#1a1a1a",
+    "secondaryHex": "#2d2d2d",
+    "accentHex": "#ff1a1a",
+    "finish": "matte-titanium",
+    "chassisWidth": 1.75,
+    "chassisHeight": 0.62,
+    "chassisLength": 2.2,
+    "analysisChecklist": [
+      "① 차체 윤곽·비율: 다면체 스텔스 형상의 저중심 설계 반영",
+      "② 장갑·구조 설계: 연동형 경사 장갑판 및 레드 네온 라인 구현",
+      "③ 구동부·바퀴 설계: 4개의 대형 오프로드 타이어 및 노출형 서스펜션",
+      "④ 무기 관절·리치 설계: 차체 전면으로 돌출된 1.7m 수평 회전 블레이드",
+      "⑤ 재질·색상 포인트: 무광 블랙 티타늄 마감과 고광택 스틸 블레이드"
+    ],
+    "chassisBlocks": [
+      {
+        "id": "main-hull-core",
+        "name": "중앙 선체 코어",
+        "primitive": "extrude-polygon",
+        "structuralCategory": "steel-armor",
+        "position": [
+          0,
+          0.1,
+          0
+        ],
+        "size": [
+          0.8,
+          0.4,
+          1.4
+        ],
+        "polygonPlane": "yz",
+        "polygon2d": [
+          [
+            -0.7,
+            -0.2
+          ],
+          [
+            0.7,
+            -0.2
+          ],
+          [
+            0.6,
+            0.3
+          ],
+          [
+            -0.1,
+            0.4
+          ],
+          [
+            -0.6,
+            0.1
+          ]
+        ],
+        "extrudeDepth": 0.8,
+        "hexColor": "#1a1a1a",
+        "isEmissive": false,
+        "mirrorX": false
+      },
+      {
+        "id": "side-armor-upper",
+        "name": "측면 상부 경사 장갑",
+        "primitive": "extrude-polygon",
+        "structuralCategory": "reinforced-plate",
+        "position": [
+          0.4,
+          0.15,
+          0
+        ],
+        "size": [
+          0.5,
+          0.3,
+          1.2
+        ],
+        "polygonPlane": "yz",
+        "polygon2d": [
+          [
+            -0.6,
+            0.0
+          ],
+          [
+            0.6,
+            0.0
+          ],
+          [
+            0.5,
+            0.25
+          ],
+          [
+            -0.5,
+            0.25
+          ]
+        ],
+        "extrudeDepth": 0.45,
+        "hexColor": "#2d2d2d",
+        "isEmissive": false,
+        "mirrorX": true
+      },
+      {
+        "id": "side-armor-lower",
+        "name": "측면 하부 스커트",
+        "primitive": "trapezoid-prism",
+        "structuralCategory": "steel-armor",
+        "position": [
+          0.65,
+          -0.05,
+          0
+        ],
+        "size": [
+          0.4,
+          0.3,
+          1.3
+        ],
+        "rotation": [
+          0,
+          0,
+          0.2
+        ],
+        "hexColor": "#1a1a1a",
+        "mirrorX": true
+      },
+      {
+        "id": "weapon-pylon-base",
+        "name": "무기 마운트 붐",
+        "primitive": "extrude-polygon",
+        "structuralCategory": "heavy-mount",
+        "position": [
+          0,
+          0.12,
+          -0.6
+        ],
+        "size": [
+          0.35,
+          0.4,
+          0.8
+        ],
+        "polygonPlane": "yz",
+        "polygon2d": [
+          [
+            0.0,
+            -0.2
+          ],
+          [
+            0.8,
+            -0.2
+          ],
+          [
+            0.7,
+            0.1
+          ],
+          [
+            0.0,
+            0.2
+          ]
+        ],
+        "extrudeDepth": 0.3,
+        "hexColor": "#1a1a1a",
+        "mirrorX": false
+      },
+      {
+        "id": "pylon-nose",
+        "name": "무기 붐 선단부",
+        "primitive": "hex-prism",
+        "structuralCategory": "heavy-mount",
+        "position": [
+          0,
+          0.05,
+          -1.05
+        ],
+        "size": [
+          0.32,
+          0.25,
+          0.32
+        ],
+        "rotation": [
+          1.5708,
+          0,
+          0
+        ],
+        "hexColor": "#2d2d2d",
+        "mirrorX": false
+      },
+      {
+        "id": "rear-sloped-plate",
+        "name": "후면 경사 장갑",
+        "primitive": "wedge",
+        "structuralCategory": "steel-armor",
+        "position": [
+          0,
+          0.15,
+          0.8
+        ],
+        "size": [
+          1.2,
+          0.4,
+          0.5
+        ],
+        "rotation": [
+          0,
+          3.1416,
+          0
+        ],
+        "hexColor": "#1a1a1a",
+        "mirrorX": false
+      },
+      {
+        "id": "axle-support-front",
+        "name": "전륜 차축 지지대",
+        "primitive": "cylinder",
+        "structuralCategory": "suspension",
+        "position": [
+          0.6,
+          0,
+          -0.5
+        ],
+        "size": [
+          0.12,
+          0.4,
+          0.12
+        ],
+        "rotation": [
+          0,
+          0,
+          1.5708
+        ],
+        "hexColor": "#333333",
+        "mirrorX": true
+      },
+      {
+        "id": "axle-support-rear",
+        "name": "후륜 차축 지지대",
+        "primitive": "cylinder",
+        "structuralCategory": "suspension",
+        "position": [
+          0.6,
+          0,
+          0.6
+        ],
+        "size": [
+          0.12,
+          0.4,
+          0.12
+        ],
+        "rotation": [
+          0,
+          0,
+          1.5708
+        ],
+        "hexColor": "#333333",
+        "mirrorX": true
+      },
+      {
+        "id": "neon-line-top",
+        "name": "상부 레드 네온 라인",
+        "primitive": "neon-strip",
+        "structuralCategory": "aesthetic",
+        "position": [
+          0.35,
+          0.38,
+          0
+        ],
+        "size": [
+          0.02,
+          0.02,
+          1.1
+        ],
+        "hexColor": "#ff1a1a",
+        "mirrorX": true
+      },
+      {
+        "id": "neon-line-pylon",
+        "name": "무기 붐 네온 라인",
+        "primitive": "neon-strip",
+        "structuralCategory": "aesthetic",
+        "position": [
+          0.16,
+          0.25,
+          -0.7
+        ],
+        "size": [
+          0.015,
+          0.015,
+          0.6
+        ],
+        "hexColor": "#ff1a1a",
+        "mirrorX": true
+      },
+      {
+        "id": "armor-bolt-detail",
+        "name": "장갑 고정 볼트",
+        "primitive": "cylinder",
+        "structuralCategory": "detail",
+        "position": [
+          0.5,
+          0.35,
+          0.4
+        ],
+        "size": [
+          0.03,
+          0.01,
+          0.03
+        ],
+        "hexColor": "#444444",
+        "mirrorX": true
+      }
+    ],
+    "wheels": [
+      {
+        "id": "wheel-front",
+        "name": "전륜 오프로드 타이어",
+        "x": 0.95,
+        "z": -0.5,
+        "radius": 0.42,
+        "width": 0.32,
+        "kind": "combat-wheel",
+        "rimHex": "#111111",
+        "mirrorX": true
+      },
+      {
+        "id": "wheel-rear",
+        "name": "후륜 오프로드 타이어",
+        "x": 0.95,
+        "z": 0.6,
+        "radius": 0.42,
+        "width": 0.32,
+        "kind": "combat-wheel",
+        "rimHex": "#111111",
+        "mirrorX": true
+      }
+    ],
+    "weaponJoints": [
+      {
+        "id": "spinner-main-joint",
+        "name": "수평 회전 블레이드 관절",
+        "parentId": "chassis",
+        "motion": "spin",
+        "pivot": [
+          0,
+          -0.05,
+          -1.1
+        ],
+        "axis": [
+          0,
+          1,
+          0
+        ],
+        "speed": 45,
+        "parts": [
+          {
+            "id": "blade-hub",
+            "name": "블레이드 중앙 허브",
+            "primitive": "cylinder",
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "size": [
+              0.3,
+              0.12,
+              0.3
+            ],
+            "hexColor": "#222222"
+          },
+          {
+            "id": "main-blade-bar",
+            "name": "메인 수평 블레이드",
+            "primitive": "blade",
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "size": [
+              1.7,
+              0.08,
+              0.25
+            ],
+            "hexColor": "#a1a1a1"
+          },
+          {
+            "id": "blade-tip-chamfer",
+            "name": "블레이드 타격 팁",
+            "primitive": "wedge",
+            "position": [
+              0.8,
+              0,
+              0
+            ],
+            "size": [
+              0.1,
+              0.08,
+              0.25
+            ],
+            "rotation": [
+              0,
+              1.5708,
+              0
+            ],
+            "hexColor": "#cccccc",
+            "mirrorX": true
+          },
+          {
+            "id": "blade-reinforcement",
+            "name": "블레이드 중앙 보강판",
+            "primitive": "trapezoid-prism",
+            "position": [
+              0,
+              0.05,
+              0
+            ],
+            "size": [
+              0.4,
+              0.02,
+              0.2
+            ],
+            "hexColor": "#333333",
+            "mirrorX": false
+          }
+        ]
+      }
+    ]
+  },
+  "solar-minotaur": {
+    "engineeringAnalysis": "SOLAR MINOTAUR는 강력한 4륜 구동(4WD) 시스템과 고관성 수직 드럼 스피너를 결합한 공격형 전투 로봇입니다. The chassis utilizes a low-center-of-gravity box design with heavily sloped blue armor plates and bolted yellow reinforcement panels for ablative defense. 전면의 두 대형 파일런(Pylons)은 드럼 무기의 회전축을 견고하게 지지하며, 하단에 장착된 두 개의 롱 포크(Long Forks)는 상대 로봇의 하부로 파고들어 드럼의 타격 각도를 최적화합니다. The 4-wheel setup with deep-tread combat tires ensures maximum traction and stability during high-speed impacts. 무기는 다수의 돌출된 치아를 가진 드럼 구조로, 상대를 수직으로 띄워 올리는 파괴적인 상향 타격(Uppercut)을 가하도록 설계되었습니다.",
+    "robotName": "SOLAR MINOTAUR",
+    "notes": "블루와 옐로우의 강렬한 대비를 가진 4륜 드럼 스피너 설계",
+    "primaryHex": "#1e40af",
+    "secondaryHex": "#facc15",
+    "accentHex": "#94a3b8",
+    "finish": "metallic-paint",
+    "chassisWidth": 1.75,
+    "chassisHeight": 0.65,
+    "chassisLength": 2.2,
+    "analysisChecklist": [
+      "① 차체 윤곽·비율: 4WD 기반의 넓고 낮은 안정적인 박스형 실루엣 재현",
+      "② 장갑·구조 설계: 볼트 고정식 옐로우 패널과 블루 경사 장갑의 다층 구조",
+      "③ 구동부·바퀴 설계: 오프로드 트레드 타이어와 옐로우 비드락 림의 정밀 묘사",
+      "④ 무기 관절·리치 설계: 전면 돌출된 수직 드럼과 지면 밀착형 스틸 포크의 리치 확보",
+      "⑤ 재질·색상 포인트: 무광 블루, 유광 옐로우, 브러시드 스틸의 질감 대비"
+    ],
+    "chassisBlocks": [
+      {
+        "id": "main-hull-core",
+        "name": "중앙 메인 프레임",
+        "primitive": "extrude-polygon",
+        "structuralCategory": "steel-armor",
+        "position": [
+          0,
+          0.1,
+          0.1
+        ],
+        "size": [
+          1.0,
+          0.55,
+          1.6
+        ],
+        "polygonPlane": "yz",
+        "polygon2d": [
+          [
+            -0.8,
+            -0.25
+          ],
+          [
+            0.8,
+            -0.25
+          ],
+          [
+            0.7,
+            0.25
+          ],
+          [
+            -0.2,
+            0.3
+          ],
+          [
+            -0.7,
+            0.1
+          ]
+        ],
+        "extrudeDepth": 1.1,
+        "hexColor": "#1e40af",
+        "mirrorX": false
+      },
+      {
+        "id": "side-armor-pod",
+        "name": "측면 휠 가드 포드",
+        "primitive": "trapezoid-prism",
+        "structuralCategory": "reinforced-plate",
+        "position": [
+          0.75,
+          0.05,
+          0.1
+        ],
+        "size": [
+          0.4,
+          0.45,
+          1.4
+        ],
+        "hexColor": "#1e40af",
+        "mirrorX": true
+      },
+      {
+        "id": "top-armor-plate-center",
+        "name": "상단 중앙 장갑판",
+        "primitive": "hex-prism",
+        "structuralCategory": "steel-armor",
+        "position": [
+          0,
+          0.38,
+          0.2
+        ],
+        "size": [
+          0.8,
+          0.05,
+          0.9
+        ],
+        "hexColor": "#1e293b",
+        "mirrorX": false
+      },
+      {
+        "id": "front-weapon-pylon",
+        "name": "드럼 지지 파일런",
+        "primitive": "extrude-polygon",
+        "structuralCategory": "heavy-mount",
+        "position": [
+          0.42,
+          0.1,
+          -0.6
+        ],
+        "size": [
+          0.35,
+          0.6,
+          0.8
+        ],
+        "polygonPlane": "yz",
+        "polygon2d": [
+          [
+            -0.4,
+            -0.3
+          ],
+          [
+            0.4,
+            -0.3
+          ],
+          [
+            0.4,
+            0.2
+          ],
+          [
+            0.1,
+            0.35
+          ],
+          [
+            -0.3,
+            0.1
+          ]
+        ],
+        "extrudeDepth": 0.3,
+        "hexColor": "#1e40af",
+        "mirrorX": true
+      },
+      {
+        "id": "pylon-yellow-accent",
+        "name": "파일런 전면 보강판",
+        "primitive": "trapezoid-prism",
+        "structuralCategory": "ablative-armor",
+        "position": [
+          0.42,
+          0.12,
+          -0.85
+        ],
+        "size": [
+          0.25,
+          0.45,
+          0.05
+        ],
+        "rotation": [
+          -0.4,
+          0,
+          0
+        ],
+        "hexColor": "#facc15",
+        "mirrorX": true
+      },
+      {
+        "id": "side-yellow-panel-front",
+        "name": "측면 전방 옐로우 패널",
+        "primitive": "chamfer-octa",
+        "structuralCategory": "ablative-armor",
+        "position": [
+          0.96,
+          0.1,
+          -0.2
+        ],
+        "size": [
+          0.05,
+          0.3,
+          0.5
+        ],
+        "hexColor": "#facc15",
+        "mirrorX": true
+      },
+      {
+        "id": "side-yellow-panel-rear",
+        "name": "측면 후방 옐로우 패널",
+        "primitive": "chamfer-octa",
+        "structuralCategory": "ablative-armor",
+        "position": [
+          0.96,
+          0.1,
+          0.5
+        ],
+        "size": [
+          0.05,
+          0.3,
+          0.4
+        ],
+        "hexColor": "#facc15",
+        "mirrorX": true
+      },
+      {
+        "id": "top-yellow-stripe",
+        "name": "상단 데코레이션 패널",
+        "primitive": "trapezoid-prism",
+        "structuralCategory": "ablative-armor",
+        "position": [
+          0.45,
+          0.38,
+          0.1
+        ],
+        "size": [
+          0.2,
+          0.02,
+          0.7
+        ],
+        "rotation": [
+          0,
+          0,
+          0.2
+        ],
+        "hexColor": "#facc15",
+        "mirrorX": true
+      },
+      {
+        "id": "front-fork-mount",
+        "name": "포크 장착부",
+        "primitive": "hex-prism",
+        "structuralCategory": "heavy-mount",
+        "position": [
+          0.42,
+          -0.15,
+          -0.9
+        ],
+        "size": [
+          0.25,
+          0.15,
+          0.2
+        ],
+        "hexColor": "#1e40af",
+        "mirrorX": true
+      },
+      {
+        "id": "front-fork-blade",
+        "name": "지면 밀착형 롱 포크",
+        "primitive": "wedge",
+        "structuralCategory": "titanium-wedge",
+        "position": [
+          0.42,
+          -0.25,
+          -1.2
+        ],
+        "size": [
+          0.2,
+          0.1,
+          0.7
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "hexColor": "#94a3b8",
+        "mirrorX": true
+      },
+      {
+        "id": "rear-armor-plate",
+        "name": "후면 방어 장갑",
+        "primitive": "trapezoid-prism",
+        "structuralCategory": "steel-armor",
+        "position": [
+          0,
+          0.1,
+          0.9
+        ],
+        "size": [
+          1.4,
+          0.4,
+          0.1
+        ],
+        "hexColor": "#1e40af",
+        "mirrorX": false
+      },
+      {
+        "id": "vent-grille-top",
+        "name": "냉각용 벤트 그릴",
+        "primitive": "vent-grille",
+        "structuralCategory": "mechanical-part",
+        "position": [
+          0.3,
+          0.4,
+          0.6
+        ],
+        "size": [
+          0.2,
+          0.01,
+          0.15
+        ],
+        "hexColor": "#334155",
+        "mirrorX": true
+      }
+    ],
+    "wheels": [
+      {
+        "id": "wheel-front",
+        "name": "전륜 전투 타이어",
+        "x": 1.0,
+        "y": 0,
+        "z": -0.4,
+        "radius": 0.42,
+        "width": 0.32,
+        "kind": "combat-wheel",
+        "rimHex": "#1e40af",
+        "mirrorX": true
+      },
+      {
+        "id": "wheel-rear",
+        "name": "후륜 전투 타이어",
+        "x": 1.0,
+        "y": 0,
+        "z": 0.6,
+        "radius": 0.42,
+        "width": 0.32,
+        "kind": "combat-wheel",
+        "rimHex": "#1e40af",
+        "mirrorX": true
+      }
+    ],
+    "weaponJoints": [
+      {
+        "id": "drum-spinner-joint",
+        "name": "수직 드럼 회전축",
+        "parentId": "chassis",
+        "motion": "spin",
+        "pivot": [
+          0,
+          0.1,
+          -0.7
+        ],
+        "axis": [
+          1,
+          0,
+          0
+        ],
+        "speed": 45,
+        "parts": [
+          {
+            "id": "drum-core",
+            "name": "드럼 메인 바디",
+            "primitive": "cylinder",
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "size": [
+              0.55,
+              0.6,
+              0.6
+            ],
+            "rotation": [
+              0,
+              0,
+              1.5708
+            ],
+            "hexColor": "#334155"
+          },
+          {
+            "id": "drum-tooth-1",
+            "name": "드럼 타격 치아 A",
+            "primitive": "drum-tooth",
+            "position": [
+              0,
+              0.32,
+              0
+            ],
+            "size": [
+              0.5,
+              0.12,
+              0.15
+            ],
+            "hexColor": "#94a3b8"
+          },
+          {
+            "id": "drum-tooth-2",
+            "name": "드럼 타격 치아 B",
+            "primitive": "drum-tooth",
+            "position": [
+              0,
+              -0.32,
+              0
+            ],
+            "size": [
+              0.5,
+              0.12,
+              0.15
+            ],
+            "rotation": [
+              3.1416,
+              0,
+              0
+            ],
+            "hexColor": "#94a3b8"
+          },
+          {
+            "id": "drum-tooth-3",
+            "name": "드럼 타격 치아 C",
+            "primitive": "drum-tooth",
+            "position": [
+              0,
+              0,
+              0.32
+            ],
+            "size": [
+              0.5,
+              0.12,
+              0.15
+            ],
+            "rotation": [
+              1.5708,
+              0,
+              0
+            ],
+            "hexColor": "#94a3b8"
+          },
+          {
+            "id": "drum-tooth-4",
+            "name": "드럼 타격 치아 D",
+            "primitive": "drum-tooth",
+            "position": [
+              0,
+              0,
+              -0.32
+            ],
+            "size": [
+              0.5,
+              0.12,
+              0.15
+            ],
+            "rotation": [
+              -1.5708,
+              0,
+              0
+            ],
+            "hexColor": "#94a3b8"
+          },
+          {
+            "id": "drum-center-ring",
+            "name": "드럼 중앙 보강 링",
+            "primitive": "torus-ring",
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "size": [
+              0.62,
+              0.62,
+              0.1
+            ],
+            "rotation": [
+              0,
+              1.5708,
+              0
+            ],
+            "hexColor": "#1e293b"
+          },
+          {
+            "id": "drum-axle-shaft",
+            "name": "드럼 고강도 샤프트",
+            "primitive": "cylinder",
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "size": [
+              0.08,
+              0.8,
+              0.08
+            ],
+            "rotation": [
+              0,
+              0,
+              1.5708
+            ],
+            "hexColor": "#64748b"
+          }
+        ]
+      }
+    ]
+  },
+  "titan-hammer": {
+    "engineeringAnalysis": "The TITAN HAMMER is a heavy-duty overhead strike combat robot characterized by its faceted gunmetal armor and distinct excavator-style front buckets. The chassis utilizes a low-profile, wide-stance octagonal footprint for maximum stability during high-energy weapon impacts. The primary weapon is a top-mounted swinging hammer pylon, driven by a high-torque hydraulic or electric actuator, featuring a massive rectangular striking head with a rear-facing armor-piercing spike. The front control surface consists of three heavy-duty steel buckets with serrated teeth, designed to scoop and pin opponents before the hammer delivers a downward blow. The drive system employs four large, exposed off-road tires with reinforced gold-anodized rims, providing high ground clearance and traction. A thick tubular steel roll bar at the rear protects the weapon pylon from inversion. The armor panels are bolted with visible high-tensile fasteners, suggesting a modular repair-friendly design.",
+    "robotName": "TITAN HAMMER",
+    "notes": "굴착기 스타일의 전면 버킷과 강력한 오버헤드 해머를 장착한 중장갑 전투 로봇",
+    "primaryHex": "#4b4d4a",
+    "secondaryHex": "#d4af37",
+    "accentHex": "#a0a0a0",
+    "finish": "brushed-gunmetal",
+    "chassisWidth": 1.75,
+    "chassisHeight": 0.65,
+    "chassisLength": 2.2,
+    "analysisChecklist": [
+      "① 차체 윤곽·비율: 저중심의 팔각형 다면체 구조와 넓은 전폭 확인",
+      "② 장갑·구조 설계: 볼트 체결형 건메탈 장갑판과 골드 포인트 사이드 가드",
+      "③ 구동부·바퀴 설계: 4륜 노출형 오프로드 타이어 및 골드 림 허브",
+      "④ 무기 관절·리치 설계: 전면 버킷보다 앞을 타격하는 긴 리치의 오버헤드 해머",
+      "⑤ 재질·색상 포인트: 무광 건메탈과 황금색 아노다이징의 대비"
+    ],
+    "chassisBlocks": [
+      {
+        "id": "main-hull-core",
+        "name": "중앙 메인 프레임",
+        "primitive": "extrude-polygon",
+        "structuralCategory": "steel-armor",
+        "position": [
+          0,
+          0.1,
+          0
+        ],
+        "size": [
+          1.2,
+          0.4,
+          1.6
+        ],
+        "polygonPlane": "xz",
+        "polygon2d": [
+          [
+            -0.6,
+            -0.8
+          ],
+          [
+            0.6,
+            -0.8
+          ],
+          [
+            0.8,
+            -0.4
+          ],
+          [
+            0.8,
+            0.4
+          ],
+          [
+            0.6,
+            0.8
+          ],
+          [
+            -0.6,
+            0.8
+          ],
+          [
+            -0.8,
+            0.4
+          ],
+          [
+            -0.8,
+            -0.4
+          ]
+        ],
+        "extrudeDepth": 0.45,
+        "hexColor": "#4b4d4a",
+        "mirrorX": false
+      },
+      {
+        "id": "front-slope-plate",
+        "name": "전면 경사 장갑",
+        "primitive": "trapezoid-prism",
+        "structuralCategory": "steel-armor",
+        "position": [
+          0,
+          0.15,
+          -0.85
+        ],
+        "rotation": [
+          0.4,
+          0,
+          0
+        ],
+        "size": [
+          1.1,
+          0.3,
+          0.1
+        ],
+        "hexColor": "#4b4d4a",
+        "mirrorX": false
+      },
+      {
+        "id": "side-armor-pod",
+        "name": "측면 구동부 보호 장갑",
+        "primitive": "extrude-polygon",
+        "structuralCategory": "steel-armor",
+        "position": [
+          0.75,
+          0.1,
+          0
+        ],
+        "size": [
+          0.3,
+          0.45,
+          1.2
+        ],
+        "polygonPlane": "yz",
+        "polygon2d": [
+          [
+            -0.6,
+            -0.2
+          ],
+          [
+            0.6,
+            -0.2
+          ],
+          [
+            0.5,
+            0.2
+          ],
+          [
+            -0.5,
+            0.2
+          ]
+        ],
+        "extrudeDepth": 0.25,
+        "hexColor": "#4b4d4a",
+        "mirrorX": true
+      },
+      {
+        "id": "gold-trim-side",
+        "name": "측면 골드 데코 패널",
+        "primitive": "trapezoid-prism",
+        "structuralCategory": "reinforced-liner",
+        "position": [
+          0.88,
+          0.05,
+          0
+        ],
+        "rotation": [
+          0,
+          1.5708,
+          0
+        ],
+        "size": [
+          1.0,
+          0.35,
+          0.05
+        ],
+        "hexColor": "#d4af37",
+        "mirrorX": true
+      },
+      {
+        "id": "bucket-center",
+        "name": "중앙 굴착기 버킷",
+        "primitive": "extrude-polygon",
+        "structuralCategory": "heavy-weapon",
+        "position": [
+          0,
+          -0.15,
+          -1.1
+        ],
+        "size": [
+          0.4,
+          0.4,
+          0.5
+        ],
+        "polygonPlane": "yz",
+        "polygon2d": [
+          [
+            -0.25,
+            -0.2
+          ],
+          [
+            0.25,
+            -0.2
+          ],
+          [
+            0.3,
+            0.1
+          ],
+          [
+            0.1,
+            0.2
+          ],
+          [
+            -0.2,
+            0.1
+          ]
+        ],
+        "extrudeDepth": 0.35,
+        "hexColor": "#606060",
+        "mirrorX": false
+      },
+      {
+        "id": "bucket-side",
+        "name": "측면 굴착기 버킷",
+        "primitive": "extrude-polygon",
+        "structuralCategory": "heavy-weapon",
+        "position": [
+          0.5,
+          -0.15,
+          -1.05
+        ],
+        "size": [
+          0.35,
+          0.4,
+          0.5
+        ],
+        "polygonPlane": "yz",
+        "polygon2d": [
+          [
+            -0.25,
+            -0.2
+          ],
+          [
+            0.25,
+            -0.2
+          ],
+          [
+            0.3,
+            0.1
+          ],
+          [
+            0.1,
+            0.2
+          ],
+          [
+            -0.2,
+            0.1
+          ]
+        ],
+        "extrudeDepth": 0.3,
+        "hexColor": "#606060",
+        "mirrorX": true
+      },
+      {
+        "id": "rear-roll-bar",
+        "name": "후면 보호 롤바",
+        "primitive": "tube-path",
+        "structuralCategory": "structural-frame",
+        "tubePath": [
+          [
+            -0.6,
+            0.3,
+            0.7
+          ],
+          [
+            -0.6,
+            0.7,
+            0.8
+          ],
+          [
+            0.6,
+            0.7,
+            0.8
+          ],
+          [
+            0.6,
+            0.3,
+            0.7
+          ]
+        ],
+        "tubeRadius": 0.08,
+        "hexColor": "#a0a0a0",
+        "mirrorX": false
+      },
+      {
+        "id": "turret-base-ring",
+        "name": "해머 회전 베이스",
+        "primitive": "cylinder",
+        "structuralCategory": "mechanical-hub",
+        "position": [
+          0,
+          0.32,
+          0.1
+        ],
+        "size": [
+          0.8,
+          0.08,
+          0.8
+        ],
+        "hexColor": "#3a3a3a",
+        "mirrorX": false
+      },
+      {
+        "id": "pylon-mount",
+        "name": "해머 지지 파일런",
+        "primitive": "extrude-polygon",
+        "structuralCategory": "structural-frame",
+        "position": [
+          0.15,
+          0.45,
+          0.1
+        ],
+        "size": [
+          0.1,
+          0.4,
+          0.5
+        ],
+        "polygonPlane": "yz",
+        "polygon2d": [
+          [
+            -0.2,
+            -0.1
+          ],
+          [
+            0.3,
+            -0.1
+          ],
+          [
+            0.1,
+            0.3
+          ],
+          [
+            -0.1,
+            0.3
+          ]
+        ],
+        "extrudeDepth": 0.08,
+        "hexColor": "#4b4d4a",
+        "mirrorX": true
+      },
+      {
+        "id": "axle-front",
+        "name": "전륜 차축",
+        "primitive": "cylinder",
+        "structuralCategory": "mechanical-hub",
+        "position": [
+          0,
+          0,
+          -0.45
+        ],
+        "rotation": [
+          0,
+          0,
+          1.5708
+        ],
+        "size": [
+          0.1,
+          1.8,
+          0.1
+        ],
+        "hexColor": "#202020",
+        "mirrorX": false
+      },
+      {
+        "id": "axle-rear",
+        "name": "후륜 차축",
+        "primitive": "cylinder",
+        "structuralCategory": "mechanical-hub",
+        "position": [
+          0,
+          0,
+          0.55
+        ],
+        "rotation": [
+          0,
+          0,
+          1.5708
+        ],
+        "size": [
+          0.1,
+          1.8,
+          0.1
+        ],
+        "hexColor": "#202020",
+        "mirrorX": false
+      }
+    ],
+    "wheels": [
+      {
+        "id": "wheel-front",
+        "name": "전륜 오프로드 타이어",
+        "x": 0.85,
+        "y": 0,
+        "z": -0.45,
+        "radius": 0.42,
+        "width": 0.32,
+        "kind": "combat-wheel",
+        "rimHex": "#d4af37",
+        "mirrorX": true
+      },
+      {
+        "id": "wheel-rear",
+        "name": "후륜 오프로드 타이어",
+        "x": 0.85,
+        "y": 0,
+        "z": 0.55,
+        "radius": 0.42,
+        "width": 0.32,
+        "kind": "combat-wheel",
+        "rimHex": "#d4af37",
+        "mirrorX": true
+      }
+    ],
+    "weaponJoints": [
+      {
+        "id": "hammer-swing-joint",
+        "name": "해머 스윙 관절",
+        "parentId": "chassis",
+        "motion": "swing",
+        "pivot": [
+          0,
+          0.65,
+          0.1
+        ],
+        "axis": [
+          1,
+          0,
+          0
+        ],
+        "speed": 18,
+        "limits": [
+          -1.45,
+          0.55
+        ],
+        "restAngle": 0.35,
+        "strikeDir": -1,
+        "parts": [
+          {
+            "id": "hammer-arm",
+            "name": "해머 샤프트",
+            "primitive": "cylinder",
+            "position": [
+              0,
+              0.4,
+              0
+            ],
+            "rotation": [
+              0,
+              0,
+              0
+            ],
+            "size": [
+              0.12,
+              0.9,
+              0.12
+            ],
+            "hexColor": "#a0a0a0"
+          },
+          {
+            "id": "hammer-head-main",
+            "name": "해머 헤드 본체",
+            "primitive": "trapezoid-prism",
+            "position": [
+              0,
+              0.95,
+              0
+            ],
+            "rotation": [
+              1.5708,
+              0,
+              0
+            ],
+            "size": [
+              0.3,
+              0.5,
+              0.35
+            ],
+            "hexColor": "#4b4d4a"
+          },
+          {
+            "id": "hammer-spike",
+            "name": "관통용 스파이크",
+            "primitive": "tapered-cone",
+            "position": [
+              0,
+              1.1,
+              0.15
+            ],
+            "rotation": [
+              -0.5,
+              0,
+              0
+            ],
+            "size": [
+              0.08,
+              0.3,
+              0.08
+            ],
+            "hexColor": "#202020"
+          },
+          {
+            "id": "hammer-counter-weight",
+            "name": "해머 후면 카운터웨이트",
+            "primitive": "hex-prism",
+            "position": [
+              0,
+              0.95,
+              -0.18
+            ],
+            "rotation": [
+              1.5708,
+              0,
+              0
+            ],
+            "size": [
+              0.2,
+              0.2,
+              0.1
+            ],
+            "hexColor": "#333333"
+          }
+        ]
+      }
+    ]
+  },
+  "viper-saw": {
+    "engineeringAnalysis": "VIPER SAW is a heavy-duty vertical spinner characterized by its massive, centrally-mounted toothed saw disc and a low-profile 4WD chassis. The robot utilizes a 'ground-game' strategy with dual front-mounted forks designed to lift opponents into the path of the high-kinetic energy saw. The chassis features sloped brushed-steel armor pods with recessed carbon fiber panels and integrated green LED telemetry strips. Mechanically, the weapon is supported by twin vertical pylons, ensuring structural rigidity during high-impact collisions. The 4-wheel drive system provides high traction and stability, with the center of mass kept low to prevent tipping during weapon engagement. The aesthetic is a mix of industrial raw steel and high-tech accents, emphasizing both durability and precision engineering.",
+    "robotName": "VIPER SAW",
+    "notes": "전면 대형 수직 톱날과 저중심 경사 장갑을 갖춘 4륜 구동 전투 로봇",
+    "primaryHex": "#71717a",
+    "secondaryHex": "#18181b",
+    "accentHex": "#22c55e",
+    "finish": "brushed-gunmetal",
+    "chassisWidth": 1.75,
+    "chassisHeight": 0.55,
+    "chassisLength": 2.2,
+    "analysisChecklist": [
+      "① 차체 윤곽·비율: 4륜 구동의 와이드한 저중심 차체와 대형 수직 톱날의 조화",
+      "② 장갑·구조 설계: 브러시드 스틸 경사 장갑과 카본 파이버 상부 패널의 복합 구조",
+      "③ 구동부·바퀴 설계: 그린 림이 적용된 4개의 대형 컴뱃 휠과 견고한 차축",
+      "④ 무기 관절·리치 설계: 전면 포크보다 돌출된 톱날의 타격 반경 확보",
+      "⑤ 재질·색상 포인트: 건메탈 질감과 선명한 그린 LED 스트립 포인트"
+    ],
+    "chassisBlocks": [
+      {
+        "id": "main-hull-core",
+        "name": "중앙 프레임 코어",
+        "primitive": "box",
+        "structuralCategory": "chassis-frame",
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "size": [
+          0.8,
+          0.4,
+          1.8
+        ],
+        "hexColor": "#3f3f46",
+        "mirrorX": false
+      },
+      {
+        "id": "side-armor-pod",
+        "name": "측면 경사 장갑 포드",
+        "primitive": "extrude-polygon",
+        "structuralCategory": "steel-armor",
+        "position": [
+          0.65,
+          0,
+          0
+        ],
+        "size": [
+          0.5,
+          0.5,
+          2.0
+        ],
+        "polygonPlane": "yz",
+        "polygon2d": [
+          [
+            -1.0,
+            -0.25
+          ],
+          [
+            -0.7,
+            0.2
+          ],
+          [
+            0.7,
+            0.2
+          ],
+          [
+            1.0,
+            -0.25
+          ]
+        ],
+        "extrudeDepth": 0.5,
+        "hexColor": "#71717a",
+        "mirrorX": true
+      },
+      {
+        "id": "carbon-top-panel",
+        "name": "카본 파이버 상부 패널",
+        "primitive": "box",
+        "structuralCategory": "reinforced-liner",
+        "position": [
+          0.65,
+          0.21,
+          0
+        ],
+        "size": [
+          0.35,
+          0.02,
+          1.2
+        ],
+        "hexColor": "#18181b",
+        "mirrorX": true
+      },
+      {
+        "id": "led-strip-front",
+        "name": "전면 그린 LED 스트립",
+        "primitive": "neon-strip",
+        "structuralCategory": "decorative",
+        "position": [
+          0.45,
+          -0.05,
+          -0.9
+        ],
+        "size": [
+          0.02,
+          0.4,
+          0.02
+        ],
+        "rotation": [
+          0.4,
+          0,
+          0
+        ],
+        "hexColor": "#22c55e",
+        "isEmissive": true,
+        "mirrorX": true
+      },
+      {
+        "id": "led-strip-top",
+        "name": "상단 그린 LED 스트립",
+        "primitive": "neon-strip",
+        "structuralCategory": "decorative",
+        "position": [
+          0.82,
+          0.22,
+          0
+        ],
+        "size": [
+          0.02,
+          0.02,
+          1.0
+        ],
+        "hexColor": "#22c55e",
+        "isEmissive": true,
+        "mirrorX": true
+      },
+      {
+        "id": "fork-mount-block",
+        "name": "포크 장착부",
+        "primitive": "hex-prism",
+        "structuralCategory": "heavy-mount",
+        "position": [
+          0.4,
+          -0.1,
+          -0.95
+        ],
+        "size": [
+          0.15,
+          0.2,
+          0.2
+        ],
+        "rotation": [
+          1.5708,
+          0,
+          0
+        ],
+        "hexColor": "#52525b",
+        "mirrorX": true
+      },
+      {
+        "id": "front-fork-tine",
+        "name": "전면 저상 포크",
+        "primitive": "wedge",
+        "structuralCategory": "ground-game",
+        "position": [
+          0.4,
+          -0.25,
+          -1.4
+        ],
+        "size": [
+          0.12,
+          0.15,
+          0.9
+        ],
+        "rotation": [
+          0,
+          3.1416,
+          0
+        ],
+        "hexColor": "#a1a1aa",
+        "mirrorX": true
+      },
+      {
+        "id": "weapon-pylon-support",
+        "name": "무기 지지 파일런",
+        "primitive": "extrude-polygon",
+        "structuralCategory": "weapon-mount",
+        "position": [
+          0.15,
+          0.2,
+          -0.2
+        ],
+        "size": [
+          0.1,
+          0.6,
+          0.8
+        ],
+        "polygonPlane": "yz",
+        "polygon2d": [
+          [
+            -0.4,
+            -0.2
+          ],
+          [
+            -0.2,
+            0.4
+          ],
+          [
+            0.4,
+            0.4
+          ],
+          [
+            0.4,
+            -0.2
+          ]
+        ],
+        "extrudeDepth": 0.1,
+        "hexColor": "#52525b",
+        "mirrorX": true
+      },
+      {
+        "id": "pylon-cross-brace",
+        "name": "파일런 보강재",
+        "primitive": "box",
+        "structuralCategory": "structural-brace",
+        "position": [
+          0,
+          0.5,
+          -0.2
+        ],
+        "size": [
+          0.3,
+          0.05,
+          0.4
+        ],
+        "hexColor": "#3f3f46",
+        "mirrorX": false
+      },
+      {
+        "id": "armor-bolt-detail",
+        "name": "장갑 고정 볼트",
+        "primitive": "cylinder",
+        "structuralCategory": "fastener",
+        "position": [
+          0.88,
+          0.1,
+          -0.5
+        ],
+        "size": [
+          0.03,
+          0.01,
+          0.03
+        ],
+        "rotation": [
+          0,
+          0,
+          1.5708
+        ],
+        "hexColor": "#27272a",
+        "mirrorX": true
+      },
+      {
+        "id": "rear-armor-plate",
+        "name": "후면 방어 장갑",
+        "primitive": "trapezoid-prism",
+        "structuralCategory": "steel-armor",
+        "position": [
+          0,
+          0,
+          0.95
+        ],
+        "size": [
+          1.4,
+          0.4,
+          0.1
+        ],
+        "hexColor": "#71717a",
+        "mirrorX": false
+      }
+    ],
+    "wheels": [
+      {
+        "id": "wheel-front",
+        "name": "전륜 컴뱃 휠",
+        "x": 0.9,
+        "z": -0.6,
+        "radius": 0.42,
+        "width": 0.32,
+        "kind": "combat-wheel",
+        "rimHex": "#22c55e",
+        "mirrorX": true
+      },
+      {
+        "id": "wheel-rear",
+        "name": "후륜 컴뱃 휠",
+        "x": 0.9,
+        "z": 0.6,
+        "radius": 0.42,
+        "width": 0.32,
+        "kind": "combat-wheel",
+        "rimHex": "#22c55e",
+        "mirrorX": true
+      }
+    ],
+    "weaponJoints": [
+      {
+        "id": "saw-spin-joint",
+        "name": "수직 톱날 회전축",
+        "parentId": "chassis",
+        "motion": "spin",
+        "pivot": [
+          0,
+          0.35,
+          -0.75
+        ],
+        "axis": [
+          1,
+          0,
+          0
+        ],
+        "speed": 45,
+        "parts": [
+          {
+            "id": "saw-disc-main",
+            "name": "대형 합금강 톱날",
+            "primitive": "toothed-disc",
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "size": [
+              0.08,
+              1.5,
+              1.5
+            ],
+            "rotation": [
+              0,
+              1.5708,
+              0
+            ],
+            "discRadius": 0.75,
+            "toothCount": 20,
+            "toothDepth": 0.12,
+            "cutoutCount": 5,
+            "hexColor": "#a1a1aa"
+          },
+          {
+            "id": "saw-hub-assembly",
+            "name": "톱날 허브 어셈블리",
+            "primitive": "cylinder",
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "size": [
+              0.3,
+              0.25,
+              0.3
+            ],
+            "rotation": [
+              0,
+              0,
+              1.5708
+            ],
+            "hexColor": "#3f3f46"
+          },
+          {
+            "id": "saw-axle-shaft",
+            "name": "강화 구동축",
+            "primitive": "cylinder",
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "size": [
+              0.5,
+              0.08,
+              0.5
+            ],
+            "rotation": [
+              0,
+              0,
+              1.5708
+            ],
+            "hexColor": "#18181b"
+          },
+          {
+            "id": "saw-tooth-reinforcement",
+            "name": "톱날 치아 보강재",
+            "primitive": "box",
+            "position": [
+              0,
+              0.65,
+              0
+            ],
+            "size": [
+              0.09,
+              0.1,
+              0.15
+            ],
+            "hexColor": "#71717a"
+          }
+        ]
+      }
+    ]
+  },
+  "vortex-ring": {
+    "engineeringAnalysis": "VORTEX RING is a high-kinetic energy full-body ring spinner designed for 360-degree offensive and defensive coverage. The central chassis is a multi-faceted, armored dome constructed from CNC-machined 7075 aluminum and AR500 steel, housing the drive motors and electronics. The primary weapon is a massive, perimeter-mounted steel ring supported by a large-diameter ball-bearing race. This ring features 8 strategically placed impact teeth with gold-anodized accents, designed to catch and tear opponent armor. The low center of gravity (CoM) and wide wheelbase provided by four internal combat wheels ensure stability during high-speed weapon precession. The aesthetic combines gunmetal structural components with deep purple anodized armor and integrated neon-purple LED strips for high-visibility combat presence.",
+    "robotName": "VORTEX RING",
+    "notes": "360도 전방위 타격이 가능한 풀바디 링 스피너로, 보라색 아노다이징 장갑과 8개의 강철 티스가 특징입니다.",
+    "primaryHex": "#6b21a8",
+    "secondaryHex": "#334155",
+    "accentHex": "#94a3b8",
+    "finish": "brushed-gunmetal",
+    "chassisWidth": 1.75,
+    "chassisHeight": 0.65,
+    "chassisLength": 1.75,
+    "analysisChecklist": [
+      "① 차체 윤곽·비율: 중앙 돔 형태의 차체와 외곽 링의 완벽한 원형 비율 구현",
+      "② 장갑·구조 설계: 다각형 베벨 장갑판과 상단 환기구, 보라색 리브 구조 정밀 묘사",
+      "③ 구동부·바퀴 설계: 링 하단에 숨겨진 4륜 구동 시스템과 강철 차축 연결",
+      "④ 무기 관절·리치 설계: 360도 회전하는 8개 티스 장착 링, 차체 외부로 충분한 리치 확보",
+      "⑤ 재질·색상 포인트: 건메탈, 보라색, 골드 포인트 및 네온 퍼플 발광 효과 적용"
+    ],
+    "chassisBlocks": [
+      {
+        "id": "central-hub-core",
+        "name": "중앙 메인 허브",
+        "primitive": "hex-prism",
+        "structuralCategory": "heavy-steel",
+        "position": [
+          0,
+          0.1,
+          0
+        ],
+        "size": [
+          1.1,
+          0.45,
+          1.1
+        ],
+        "hexColor": "#334155",
+        "mirrorX": false
+      },
+      {
+        "id": "top-vent-plate",
+        "name": "상단 환기 그릴",
+        "primitive": "extrude-polygon",
+        "structuralCategory": "armor-plate",
+        "position": [
+          0,
+          0.33,
+          0
+        ],
+        "size": [
+          0.6,
+          0.05,
+          0.6
+        ],
+        "polygonPlane": "xz",
+        "polygon2d": [
+          [
+            0.3,
+            0
+          ],
+          [
+            0.15,
+            0.26
+          ],
+          [
+            -0.15,
+            0.26
+          ],
+          [
+            -0.3,
+            0
+          ],
+          [
+            -0.15,
+            -0.26
+          ],
+          [
+            0.15,
+            -0.26
+          ]
+        ],
+        "extrudeDepth": 0.05,
+        "hexColor": "#1e293b",
+        "mirrorX": false
+      },
+      {
+        "id": "purple-rib-1",
+        "name": "보라색 강화 리브",
+        "primitive": "trapezoid-prism",
+        "structuralCategory": "reinforced-frame",
+        "position": [
+          0.45,
+          0.15,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "size": [
+          0.15,
+          0.4,
+          0.2
+        ],
+        "hexColor": "#6b21a8",
+        "mirrorX": true
+      },
+      {
+        "id": "purple-rib-2",
+        "name": "보라색 강화 리브 종방향",
+        "primitive": "trapezoid-prism",
+        "structuralCategory": "reinforced-frame",
+        "position": [
+          0,
+          0.15,
+          0.45
+        ],
+        "rotation": [
+          0,
+          1.5708,
+          0
+        ],
+        "size": [
+          0.15,
+          0.4,
+          0.2
+        ],
+        "hexColor": "#6b21a8",
+        "mirrorX": false
+      },
+      {
+        "id": "purple-rib-3",
+        "name": "보라색 강화 리브 후방",
+        "primitive": "trapezoid-prism",
+        "structuralCategory": "reinforced-frame",
+        "position": [
+          0,
+          0.15,
+          -0.45
+        ],
+        "rotation": [
+          0,
+          1.5708,
+          0
+        ],
+        "size": [
+          0.15,
+          0.4,
+          0.2
+        ],
+        "hexColor": "#6b21a8",
+        "mirrorX": false
+      },
+      {
+        "id": "neon-glow-ring",
+        "name": "네온 에너지 코어",
+        "primitive": "torus-ring",
+        "structuralCategory": "decorative",
+        "position": [
+          0,
+          0.18,
+          0
+        ],
+        "rotation": [
+          1.5708,
+          0,
+          0
+        ],
+        "size": [
+          0.85,
+          0.85,
+          0.05
+        ],
+        "hexColor": "#f0abfc",
+        "isEmissive": true,
+        "mirrorX": false
+      },
+      {
+        "id": "bearing-race-mount",
+        "name": "링 베어링 마운트",
+        "primitive": "cylinder",
+        "structuralCategory": "mechanical-hub",
+        "position": [
+          0,
+          -0.05,
+          0
+        ],
+        "size": [
+          1.4,
+          0.1,
+          1.4
+        ],
+        "hexColor": "#94a3b8",
+        "mirrorX": false
+      },
+      {
+        "id": "internal-axle-front",
+        "name": "전륜 차축",
+        "primitive": "cylinder",
+        "structuralCategory": "axle",
+        "position": [
+          0,
+          0,
+          -0.4
+        ],
+        "rotation": [
+          0,
+          0,
+          1.5708
+        ],
+        "size": [
+          1.2,
+          0.06,
+          0.06
+        ],
+        "hexColor": "#475569",
+        "mirrorX": false
+      },
+      {
+        "id": "internal-axle-rear",
+        "name": "후륜 차축",
+        "primitive": "cylinder",
+        "structuralCategory": "axle",
+        "position": [
+          0,
+          0,
+          0.4
+        ],
+        "rotation": [
+          0,
+          0,
+          1.5708
+        ],
+        "size": [
+          1.2,
+          0.06,
+          0.06
+        ],
+        "hexColor": "#475569",
+        "mirrorX": false
+      }
+    ],
+    "wheels": [
+      {
+        "id": "wheel-fr",
+        "x": 0.55,
+        "z": -0.4,
+        "radius": 0.38,
+        "width": 0.28,
+        "kind": "combat-wheel",
+        "rimHex": "#1e293b",
+        "mirrorX": true
+      },
+      {
+        "id": "wheel-br",
+        "x": 0.55,
+        "z": 0.4,
+        "radius": 0.38,
+        "width": 0.28,
+        "kind": "combat-wheel",
+        "rimHex": "#1e293b",
+        "mirrorX": true
+      }
+    ],
+    "weaponJoints": [
+      {
+        "id": "ring-spinner-main",
+        "name": "메인 링 스피너",
+        "parentId": "chassis",
+        "motion": "spin",
+        "pivot": [
+          0,
+          0,
+          0
+        ],
+        "axis": [
+          0,
+          1,
+          0
+        ],
+        "speed": 45,
+        "parts": [
+          {
+            "id": "weapon-ring-body",
+            "name": "강철 타격 링",
+            "primitive": "toothed-disc",
+            "structuralCategory": "weapon-blade",
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "size": [
+              1.85,
+              0.18,
+              1.85
+            ],
+            "discRadius": 0.92,
+            "toothCount": 0,
+            "hexColor": "#94a3b8"
+          },
+          {
+            "id": "tooth-1",
+            "name": "임팩트 티스 A",
+            "primitive": "extrude-polygon",
+            "structuralCategory": "weapon-blade",
+            "position": [
+              0.95,
+              0,
+              0
+            ],
+            "size": [
+              0.3,
+              0.15,
+              0.4
+            ],
+            "polygonPlane": "xz",
+            "polygon2d": [
+              [
+                0,
+                -0.15
+              ],
+              [
+                0.25,
+                -0.1
+              ],
+              [
+                0.35,
+                0
+              ],
+              [
+                0.25,
+                0.1
+              ],
+              [
+                0,
+                0.15
+              ]
+            ],
+            "extrudeDepth": 0.18,
+            "hexColor": "#94a3b8",
+            "mirrorX": true
+          },
+          {
+            "id": "tooth-2",
+            "name": "임팩트 티스 B",
+            "primitive": "extrude-polygon",
+            "structuralCategory": "weapon-blade",
+            "position": [
+              0,
+              0,
+              0.95
+            ],
+            "rotation": [
+              0,
+              1.5708,
+              0
+            ],
+            "size": [
+              0.3,
+              0.15,
+              0.4
+            ],
+            "polygonPlane": "xz",
+            "polygon2d": [
+              [
+                0,
+                -0.15
+              ],
+              [
+                0.25,
+                -0.1
+              ],
+              [
+                0.35,
+                0
+              ],
+              [
+                0.25,
+                0.1
+              ],
+              [
+                0,
+                0.15
+              ]
+            ],
+            "extrudeDepth": 0.18,
+            "hexColor": "#94a3b8",
+            "mirrorX": false
+          },
+          {
+            "id": "tooth-3",
+            "name": "임팩트 티스 C",
+            "primitive": "extrude-polygon",
+            "structuralCategory": "weapon-blade",
+            "position": [
+              0,
+              0,
+              -0.95
+            ],
+            "rotation": [
+              0,
+              1.5708,
+              0
+            ],
+            "size": [
+              0.3,
+              0.15,
+              0.4
+            ],
+            "polygonPlane": "xz",
+            "polygon2d": [
+              [
+                0,
+                -0.15
+              ],
+              [
+                0.25,
+                -0.1
+              ],
+              [
+                0.35,
+                0
+              ],
+              [
+                0.25,
+                0.1
+              ],
+              [
+                0,
+                0.15
+              ]
+            ],
+            "extrudeDepth": 0.18,
+            "hexColor": "#94a3b8",
+            "mirrorX": false
+          },
+          {
+            "id": "tooth-accent-1",
+            "name": "티스 골드 데코",
+            "primitive": "chamfer-octa",
+            "structuralCategory": "decorative",
+            "position": [
+              0.92,
+              0.05,
+              0
+            ],
+            "size": [
+              0.1,
+              0.04,
+              0.2
+            ],
+            "hexColor": "#d4af37",
+            "mirrorX": true
+          },
+          {
+            "id": "tooth-accent-2",
+            "name": "티스 보라 데코",
+            "primitive": "chamfer-octa",
+            "structuralCategory": "decorative",
+            "position": [
+              0.92,
+              -0.05,
+              0
+            ],
+            "size": [
+              0.1,
+              0.04,
+              0.2
+            ],
+            "hexColor": "#6b21a8",
+            "mirrorX": true
+          },
+          {
+            "id": "diagonal-tooth-1",
+            "name": "대각선 티스 A",
+            "primitive": "extrude-polygon",
+            "structuralCategory": "weapon-blade",
+            "position": [
+              0.67,
+              0,
+              0.67
+            ],
+            "rotation": [
+              0,
+              0.7854,
+              0
+            ],
+            "size": [
+              0.3,
+              0.15,
+              0.4
+            ],
+            "polygonPlane": "xz",
+            "polygon2d": [
+              [
+                0,
+                -0.15
+              ],
+              [
+                0.25,
+                -0.1
+              ],
+              [
+                0.35,
+                0
+              ],
+              [
+                0.25,
+                0.1
+              ],
+              [
+                0,
+                0.15
+              ]
+            ],
+            "extrudeDepth": 0.18,
+            "hexColor": "#94a3b8",
+            "mirrorX": true
+          },
+          {
+            "id": "diagonal-tooth-2",
+            "name": "대각선 티스 B",
+            "primitive": "extrude-polygon",
+            "structuralCategory": "weapon-blade",
+            "position": [
+              0.67,
+              0,
+              -0.67
+            ],
+            "rotation": [
+              0,
+              -0.7854,
+              0
+            ],
+            "size": [
+              0.3,
+              0.15,
+              0.4
+            ],
+            "polygonPlane": "xz",
+            "polygon2d": [
+              [
+                0,
+                -0.15
+              ],
+              [
+                0.25,
+                -0.1
+              ],
+              [
+                0.35,
+                0
+              ],
+              [
+                0.25,
+                0.1
+              ],
+              [
+                0,
+                0.15
+              ]
+            ],
+            "extrudeDepth": 0.18,
+            "hexColor": "#94a3b8",
+            "mirrorX": true
+          }
+        ]
+      }
+    ]
+  }
+}

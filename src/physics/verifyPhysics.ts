@@ -22,6 +22,7 @@ import {
   classifyRobotFromImageData,
   getChassisProportions,
 } from '../cad/photoToBlueprint';
+import upgradedPresetsJson from '../cad/upgradedPresets.json';
 import { synthesizeScratchRobotFromImageData } from '../cad/photoScratchSynthesizer';
 import { decomposePhotoToFreeformAssembly } from '../cad/freeformPhotoDecomposer';
 import { auditFreeformAssembly, parseVisionCADJson } from '../cad/visionAiAnalyzer';
@@ -1946,6 +1947,171 @@ console.log('=== BattleBot 3D Physics Engine Automated Verification ===\n');
     enemyRingOut.winner === 'player',
     `Enemy knocked out of arena triggers Ring-Out VICTORY (${enemyRingOut.koReason})`
   );
+
+  // Test 18: Overhead Downward-Striking Weapon Front-Ramp Hitbox Clearance Test
+  console.log('\nTest 18: Overhead Downward-Striking Weapon Hitbox Clears Front Auxiliary Ramp');
+  const shortOverheadPayload = {
+    robotName: 'OVERHEAD RAMP BOT',
+    notes: '전면 보조 경사로를 장착한 오버헤드 해머쏘 테스트',
+    primaryHex: '#1e3a8a',
+    secondaryHex: '#475569',
+    accentHex: '#f59e0b',
+    finish: 'metallic-paint',
+    chassisWidth: 1.65,
+    chassisHeight: 0.58,
+    chassisLength: 2.0,
+    wheels: [
+      { id: 'w-l', x: -0.92, z: 0.4, radius: 0.42, width: 0.28, kind: 'combat-wheel', rimHex: '#f59e0b' },
+      { id: 'w-r', x: 0.92, z: 0.4, radius: 0.42, width: 0.28, kind: 'combat-wheel', rimHex: '#f59e0b' },
+    ],
+    chassisBlocks: [
+      {
+        id: 'main-hull',
+        name: '메인 차체',
+        primitive: 'chamfer-octa',
+        position: [0, 0.0, 0.1],
+        size: [1.5, 0.52, 1.8],
+        structuralCategory: 'frame-chassis',
+        partGroup: 'chassis',
+        hexColor: '#1e3a8a',
+      },
+      {
+        id: 'front-aux-ramp',
+        name: '전면 보조 경사로',
+        primitive: 'wedge',
+        position: [0, -0.22, -1.25],
+        size: [1.4, 0.28, 0.9],
+        structuralCategory: 'steel-armor',
+        partGroup: 'armor',
+        hexColor: '#475569',
+      },
+    ],
+    weaponJoints: [
+      {
+        id: 'overhead-arm',
+        name: '오버헤드 스윙 암',
+        parentId: 'chassis',
+        motion: 'swing',
+        pivot: [0, 0.36, 0.1],
+        axis: [1, 0, 0],
+        speed: 13,
+        limits: [-0.45, 1.4],
+        restAngle: 0.7,
+        strikeDir: -1,
+        parts: [
+          {
+            id: 'arm-bar',
+            name: '스윙 암 바',
+            primitive: 'truss-plate',
+            position: [0, 0.06, -0.45],
+            size: [0.14, 0.12, 0.9],
+            structuralCategory: 'drive-actuator',
+            partGroup: 'weapon',
+            hexColor: '#475569',
+          },
+          {
+            id: 'hammer-head',
+            name: '선단 해머 헤드',
+            primitive: 'chamfer-octa',
+            position: [0, -0.02, -0.95],
+            size: [0.28, 0.34, 0.32],
+            structuralCategory: 'drive-actuator',
+            partGroup: 'weapon',
+            hexColor: '#f59e0b',
+          },
+        ],
+      },
+    ],
+  };
+
+  const parsedOverhead = parseVisionCADJson(JSON.stringify(shortOverheadPayload), 'mock-overhead');
+  assert(parsedOverhead !== null, 'parseVisionCADJson parsed overhead bot with front auxiliary ramp');
+  const overheadAudit = auditFreeformAssembly(parsedOverhead!);
+  const overheadBpBase: Omit<RobotCADBlueprint, 'partsList'> = {
+    ...bpScratchBase,
+    id: 'overhead-ramp-audit',
+    name: parsedOverhead!.robotName || 'OVERHEAD RAMP BOT',
+    weaponType: 'photo-custom-weapon',
+    chassisWidth: parsedOverhead!.chassisWidth,
+    chassisHeight: parsedOverhead!.chassisHeight,
+    chassisLength: parsedOverhead!.chassisLength,
+    wheelRadius: Math.max(...parsedOverhead!.wheels.map((w) => w.radius)),
+    wheelWidth: parsedOverhead!.wheels[0].width,
+    freeformAssembly: {
+      summary: parsedOverhead!.notes,
+      source: 'vision-ai-freeform',
+      chassisBlocks: parsedOverhead!.chassisBlocks,
+      wheels: parsedOverhead!.wheels,
+      weaponJoints: parsedOverhead!.weaponJoints,
+    },
+    scratchBlocks: parsedOverhead!.chassisBlocks,
+  };
+  const overheadSafety = evaluateWeaponEngineeringSafety({
+    ...overheadBpBase,
+    partsList: buildDetailedPartsList(overheadBpBase),
+  });
+  assert(
+    overheadAudit.weaponReachOk &&
+      overheadAudit.weaponReachForwardM >= 0.2 &&
+      overheadSafety.reachOk &&
+      overheadSafety.forwardReachM >= 0.2,
+    `Overhead downward-striking hitbox extended cleanly past front auxiliary ramp (auditReach=+${overheadAudit.weaponReachForwardM}m, safetyReach=+${overheadSafety.forwardReachM}m)`
+  );
+
+  // Test 19: All 6 Upgraded AI Presets Pass CAD Audit, Weapon Safety & Low-Bounce Physics Stability
+  console.log('\nTest 19: Upgraded AI 6-Preset Roster Audit & Anti-Bounce Stability');
+  for (const [presetId, rawObj] of Object.entries(upgradedPresetsJson as Record<string, unknown>)) {
+    const parsedP = parseVisionCADJson(JSON.stringify(rawObj), 'gemini-3-flash-preview');
+    assert(parsedP !== null, `Upgraded preset [${presetId}] parsed cleanly`);
+    const auditP = auditFreeformAssembly(parsedP!);
+    assert(
+      auditP.floatingChassisCount === 0 &&
+        auditP.floatingWheelCount === 0 &&
+        auditP.floatingWeaponPartCount === 0 &&
+        auditP.totalParts >= 20,
+      `Upgraded preset [${presetId}] zero floating parts (${auditP.totalParts} parts, reach=${auditP.weaponReachForwardM}m)`
+    );
+
+    const pBase: Omit<RobotCADBlueprint, 'partsList'> = {
+      ...bpScratchBase,
+      id: presetId,
+      name: parsedP!.robotName || presetId,
+      weaponType: 'photo-custom-weapon',
+      chassisWidth: parsedP!.chassisWidth,
+      chassisHeight: parsedP!.chassisHeight,
+      chassisLength: parsedP!.chassisLength,
+      wheelRadius: Math.max(...parsedP!.wheels.map((w) => w.radius)),
+      wheelWidth: parsedP!.wheels[0].width,
+      freeformAssembly: {
+        summary: parsedP!.notes,
+        source: 'vision-ai-freeform',
+        chassisBlocks: parsedP!.chassisBlocks,
+        wheels: parsedP!.wheels,
+        weaponJoints: parsedP!.weaponJoints,
+      },
+      scratchBlocks: parsedP!.chassisBlocks,
+    };
+    const pFull: RobotCADBlueprint = { ...pBase, partsList: buildDetailedPartsList(pBase) };
+    const safetyP = evaluateWeaponEngineeringSafety(pFull);
+    assert(
+      safetyP.chassisClearanceOk && safetyP.comStabilityOk,
+      `Upgraded preset [${presetId}] safety audit passed (clr=${safetyP.clearanceM}m, comShift=${safetyP.comShiftM}m)`
+    );
+
+    const wp = new PhysicsWorld();
+    const ap = spawnCADBlueprintArena(wp, pFull);
+    ap.setEnemyDisabled(true);
+    const startY = ap.playerChassis.position.y;
+    let maxBounce = 0;
+    for (let i = 0; i < 60; i++) {
+      wp.step(1 / 60);
+      maxBounce = Math.max(maxBounce, Math.abs(ap.playerChassis.position.y - startY));
+    }
+    assert(
+      maxBounce < 0.025 && !Number.isNaN(ap.playerChassis.position.y),
+      `Upgraded preset [${presetId}] settles with minimal bounce (maxBounce=${maxBounce.toFixed(4)}m)`
+    );
+  }
 }
 
-console.log('\nALL 17 CORE 3D PHYSICS, LARGE VISION AI CAD, WEAPON SAFETY & ONLINE 1v1 PvP TESTS PASSED!');
+console.log('\nALL 19 CORE 3D PHYSICS, LARGE VISION AI CAD, WEAPON SAFETY & ONLINE 1v1 PvP TESTS PASSED!');

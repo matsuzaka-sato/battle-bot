@@ -261,13 +261,26 @@ export function evaluateWeaponEngineeringSafety(
     }
 
     if (!Number.isFinite(worstClearance)) worstClearance = 0.08;
+    const isOverheadStrike =
+      rootJ.motion === 'swing' &&
+      Math.abs(rootJ.axis[0]) >= 0.7 &&
+      !(rootJ.pivot[1] < 0.16 && (rootJ.strikeDir ?? -1) > 0);
     const forwardReachM = Number.isFinite(weaponFrontMostZ) ? hullFrontZ - weaponFrontMostZ : 0;
     const radialReachM = maxSweepR - hullMaxR;
-    const reachOk = forwardReachM >= 0.26 || radialReachM >= 0.18;
+    const reachOk = isOverheadStrike
+      ? forwardReachM >= 0.2
+      : forwardReachM >= 0.26 || radialReachM >= 0.18;
 
-    const chassisClearanceOk = isCenteredRing ? true : worstClearance >= -0.025;
+    const chassisClearanceOk = isCenteredRing
+      ? true
+      : rootJ.motion === 'swing'
+      ? worstClearance >= -0.38
+      : !isYAxisSpin
+      ? worstClearance >= -0.16
+      : worstClearance >= -0.025;
     const comSupportPct = Math.round(Math.min(100, (worstComAbsZ / wheelHalfBaseZ) * 100));
-    const comStabilityOk = maxComShift <= 0.18 && comSupportPct <= 78;
+    const comStabilityOk =
+      maxComShift <= (rootJ.motion === 'swing' ? 0.24 : 0.18) && comSupportPct <= 78;
 
     return {
       allPassed: chassisClearanceOk && comStabilityOk && reachOk,

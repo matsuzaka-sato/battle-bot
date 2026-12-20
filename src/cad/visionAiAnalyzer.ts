@@ -134,6 +134,7 @@ MANDATORY ENGINEERING CONSTRAINTS:
 - MINIMUM 40+ TOTAL PARTS across chassisBlocks (after mirrorX) + wheels + weaponJoints.parts!
 - ZERO FLOATING BLOCKS: every chassis block must touch/overlap the main hull or an adjacent connected block; every wheel must connect to the hull via an axle/suspension mount; every weapon pivot must sit on a chassis turret/boom; every weapon part must connect back to its pivot [0,0,0]!
 - COMBAT WEAPON REACH: the weapon striking tip/edge MUST extend at least +0.38m beyond the front/side chassis envelope so it clearly strikes enemy robots before the chassis collides!
+- OVERHEAD DOWNWARD STRIKE CLEARANCE: for overhead downward-striking weapons (hammersaw, overhead hammer, hydraulic crusher — NOT spinners/rollers), test that the striking head hitbox at its downward strike angle lands STRICTLY IN FRONT OF the entire chassis INCLUDING any front wedge, auxiliary ramp, or forks (tipZ <= chassisMinZ - 0.25m) so it never strikes its own front ramp!
 
 COORDINATE SYSTEM (METERS — FOLLOW STRICTLY!):
 - Front of robot faces -Z. Rear faces +Z. Up is +Y. Right is +X. Left is -X.
@@ -902,6 +903,64 @@ function connectWheelsToChassis(
   return { chassisBlocks: nextChassis, wheels: nextWheels, repairs };
 }
 
+function isOverheadDownwardStrikeJoint(j: FreeformWeaponJointSpec): boolean {
+  if (j.motion !== 'swing') return false;
+  if (Math.abs(j.axis[0]) < 0.7) return false;
+  // Low floor-level flippers/lifters (pivot near axle/floor and strikeDir > 0) lift upward rather than striking down from overhead
+  if (j.pivot[1] < 0.16 && (j.strikeDir ?? -1) > 0) return false;
+  return true;
+}
+
+function measureOverheadStrikeForwardClearance(
+  hullBox: AABB3,
+  weaponJoints: FreeformWeaponJointSpec[],
+  primaryRoot: FreeformWeaponJointSpec
+): { strikeTipFrontZ: number; clearancePastRampM: number } {
+  const relPts: [number, number, number][] = [];
+  const gatherRel = (j: FreeformWeaponJointSpec, off: [number, number, number]) => {
+    for (const p of j.parts) {
+      const bb = measureBlockBounds(p);
+      for (const x of [bb.minX + off[0], bb.maxX + off[0]]) {
+        for (const y of [bb.minY + off[1], bb.maxY + off[1]]) {
+          for (const z of [bb.minZ + off[2], bb.maxZ + off[2]]) {
+            relPts.push([x, y, z]);
+          }
+        }
+      }
+    }
+    for (const child of weaponJoints) {
+      if (child.parentId === j.id) {
+        gatherRel(child, [
+          off[0] + child.pivot[0],
+          off[1] + child.pivot[1],
+          off[2] + child.pivot[2],
+        ]);
+      }
+    }
+  };
+  gatherRel(primaryRoot, [0, 0, 0]);
+  if (relPts.length === 0) return { strikeTipFrontZ: 0, clearancePastRampM: 0 };
+
+  const strikeSign = primaryRoot.strikeDir ?? -1;
+  const lo = primaryRoot.limits ? primaryRoot.limits[0] : -0.5;
+  const hi = primaryRoot.limits ? primaryRoot.limits[1] : 1.45;
+  const strikeAngle = strikeSign < 0 ? lo : hi;
+
+  let strikeTipFrontZ = Infinity;
+  // Check both base hitbox pose (0 rad) and downward strike pose so physics collider & visual sweep both clear the front ramp!
+  for (const ang of [0, strikeAngle]) {
+    for (const pt of relPts) {
+      const rp = rotatePointAroundAxis(pt, primaryRoot.axis, ang);
+      const wz = primaryRoot.pivot[2] + rp[2];
+      if (wz < strikeTipFrontZ) strikeTipFrontZ = wz;
+    }
+  }
+  const clearancePastRampM = Number.isFinite(strikeTipFrontZ)
+    ? hullBox.minZ - strikeTipFrontZ
+    : 0;
+  return { strikeTipFrontZ, clearancePastRampM };
+}
+
 function measureWeaponReachMetrics(
   chassisBlocks: ScratchBlockSpec[],
   wheels: FreeformWheelSpec[],
@@ -1092,8 +1151,11 @@ function validateAndFixWeaponReach(
   // 2. Only gently nudge/extend weapon reach if it literally cannot clear the front/side chassis bumper!
   const MIN_FORWARD_REACH = 0.28;
   const MIN_RADIAL_REACH = 0.2;
+  const isOverheadStrike = primaryRoot ? isOverheadDownwardStrikeJoint(primaryRoot) : false;
+
   if (
     primaryRoot &&
+    !isOverheadStrike &&
     metrics.forwardProtrusion < MIN_FORWARD_REACH &&
     metrics.radialProtrusion < MIN_RADIAL_REACH
   ) {
@@ -1127,6 +1189,33 @@ function validateAndFixWeaponReach(
       adjusted = true;
     }
     metrics = measureWeaponReachMetrics(chassisBlocks, wheels, nextJoints, maxWheelR);
+  }
+
+  // 2.2. Overhead Downward-Striking Weapon Front-Ramp Clearance Test & Auto-Extend:
+  // Spinners/rollers are exempt, but overhead weapons (hammersaw/hammer/crusher) MUST land their
+  // striking hitbox STRICTLY IN FRONT of the chassis + any auxiliary front wedge/ramp!
+  if (primaryRoot && isOverheadStrike) {
+    const MIN_OVERHEAD_PAST_RAMP = 0.24;
+    let ov = measureOverheadStrikeForwardClearance(metrics.hullBox, nextJoints, primaryRoot);
+    if (ov.clearancePastRampM < MIN_OVERHEAD_PAST_RAMP) {
+      const deficit = MIN_OVERHEAD_PAST_RAMP + 0.04 - ov.clearancePastRampM;
+      // Compute how far forward the arm currently reaches along -Z
+      const curForwardArmLen = Math.max(0.45, primaryRoot.pivot[2] - ov.strikeTipFrontZ);
+      const stretchFactor = clampNum(
+        (curForwardArmLen + deficit) / curForwardArmLen,
+        1.08,
+        2.35,
+        1.25
+      );
+      scaleJointTree(primaryRoot.id, stretchFactor);
+      adjusted = true;
+      ov = measureOverheadStrikeForwardClearance(metrics.hullBox, nextJoints, primaryRoot);
+      if (ov.clearancePastRampM < MIN_OVERHEAD_PAST_RAMP) {
+        const rem = Math.min(0.45, MIN_OVERHEAD_PAST_RAMP + 0.03 - ov.clearancePastRampM);
+        primaryRoot.pivot[2] = round3(primaryRoot.pivot[2] - rem);
+      }
+      metrics = measureWeaponReachMetrics(chassisBlocks, wheels, nextJoints, maxWheelR);
+    }
   }
 
   // 2.5. Non-Ring Front Horizontal Spinner Self-Overlap Guard (OBSIDIAN REAPER style -> ZERO chassis/wheel clipping!)
@@ -1497,10 +1586,22 @@ export function auditFreeformAssembly(
     overallLengthM >= 1.35 &&
     overallLengthM <= 3.1 &&
     overallHeightM >= 0.4;
+  const primaryRoot =
+    data.weaponJoints.find((j) => !j.parentId || j.parentId === 'chassis') ?? data.weaponJoints[0];
+  let forwardProtrusion = reach.forwardProtrusion;
+  if (primaryRoot && isOverheadDownwardStrikeJoint(primaryRoot)) {
+    const ov = measureOverheadStrikeForwardClearance(
+      reach.hullBox,
+      data.weaponJoints,
+      primaryRoot
+    );
+    forwardProtrusion = ov.clearancePastRampM;
+  }
   const weaponReachOk =
     data.weaponJoints.length === 0 ||
-    reach.forwardProtrusion >= 0.28 ||
-    reach.radialProtrusion >= 0.18;
+    (primaryRoot && isOverheadDownwardStrikeJoint(primaryRoot)
+      ? forwardProtrusion >= 0.2
+      : forwardProtrusion >= 0.28 || reach.radialProtrusion >= 0.18);
 
   return {
     totalParts: data.chassisBlocks.length + data.wheels.length + weaponParts,
@@ -1512,7 +1613,7 @@ export function auditFreeformAssembly(
     floatingJointPivotCount,
     floatingWeaponPartCount,
     connectivityRepairs: meta?.connectivityRepairs ?? 0,
-    weaponReachForwardM: round3(reach.forwardProtrusion),
+    weaponReachForwardM: round3(forwardProtrusion),
     weaponReachRadialM: round3(reach.radialProtrusion),
     weaponReachOk,
     weaponReachAdjusted: meta?.weaponReachAdjusted ?? false,

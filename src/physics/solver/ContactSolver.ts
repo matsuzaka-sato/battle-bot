@@ -35,9 +35,9 @@ export interface SolverSettings {
 export const DEFAULT_SOLVER_SETTINGS: SolverSettings = {
   velocityIterations: 12,
   positionIterations: 4,
-  baumgarteBeta: 0.2,
-  penetrationSlop: 0.005,
-  restitutionThreshold: 1.0,
+  baumgarteBeta: 0.08,
+  penetrationSlop: 0.008,
+  restitutionThreshold: 1.85,
   warmStartFactor: 0.85,
 };
 

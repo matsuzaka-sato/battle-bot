@@ -13,7 +13,12 @@ import {
   segmentRobotForegroundMask,
 } from './photoScratchSynthesizer';
 import { requestPureVisionBlueprint } from './localVisionClient';
-import { VisionAIConfig } from './visionAiAnalyzer';
+import {
+  parseVisionCADJson,
+  VisionAIConfig,
+  VisionFreeformResult,
+} from './visionAiAnalyzer';
+import upgradedPresetsRaw from './upgradedPresets.json';
 
 export function classifyStructuralCategory(
   id: string,
@@ -1336,9 +1341,106 @@ export function buildDetailedPartsList(
   });
 }
 
+function buildBlueprintFromVisionResult(
+  v: VisionFreeformResult,
+  imageUrl: string,
+  meta: {
+    id: string;
+    name: string;
+    modelLabel: string;
+    summaryPrefix: string;
+    pass1Report?: string;
+    isCustomUpload: boolean;
+    accentIsEmissive?: boolean;
+    accentPlacement?: string;
+  }
+): RobotCADBlueprint {
+  const maxWheelR =
+    v.wheels.length > 0
+      ? Math.max(...v.wheels.map((wh) => wh.radius))
+      : Math.round(Math.max(0.28, Math.min(0.5, v.chassisHeight * 0.58)) * 100) / 100;
+  const avgWheelW =
+    v.wheels.length > 0
+      ? Math.round((v.wheels.reduce((s, wh) => s + wh.width, 0) / v.wheels.length) * 100) / 100
+      : 0.28;
+
+  const freeformAssembly = {
+    summary: `${meta.summaryPrefix}${v.notes}`,
+    source: 'vision-ai-freeform' as const,
+    chassisBlocks: v.chassisBlocks,
+    wheels: v.wheels,
+    weaponJoints: v.weaponJoints,
+  };
+
+  const materialProfile: MaterialAnalysisProfile = {
+    finish: v.finish,
+    finishLabel: finishLabelOf(v.finish),
+    metalness: v.finish === 'brushed-gunmetal' ? 0.78 : v.finish === 'matte-titanium' ? 0.48 : 0.64,
+    roughness: v.finish === 'brushed-gunmetal' ? 0.34 : v.finish === 'matte-titanium' ? 0.56 : 0.32,
+    wearIntensity: 0.35,
+    accentIsEmissive: meta.accentIsEmissive ?? true,
+    accentPlacementSummary:
+      meta.accentPlacement ?? '대형 비전 AI가 사진에서 직접 설계한 부위별 도장·발광 포인트',
+  };
+
+  const base: Omit<RobotCADBlueprint, 'partsList'> = {
+    id: meta.id,
+    name: (v.robotName && v.robotName.trim()) || meta.name,
+    sourceImageUrl: imageUrl,
+    freeformAssembly,
+    scratchBlocks: v.chassisBlocks,
+    wheelStyle: 'standard-4wd',
+    secondaryAttachment: 'none',
+    recognitionReport: {
+      isCustomUpload: meta.isCustomUpload,
+      detectedAspect: Math.round((v.chassisLength / Math.max(0.2, v.chassisHeight)) * 100) / 100,
+      silhouetteFillRatio: 100,
+      detectedWeaponLabel:
+        v.weaponJoints.length > 0
+          ? v.weaponJoints.map((j) => j.name).join(' + ')
+          : '대형 AI 직접 설계 무기',
+      detectedStyleLabel: `${meta.modelLabel} 백지 CAD 도면 직접 설계`,
+      detectedWheelLabel: `자유 배치 구동부 ${v.wheels.length}모듈 (최대 Ø${(maxWheelR * 2).toFixed(2)}m)`,
+      dominantColorsHex: [v.primaryHex, v.secondaryHex, v.accentHex],
+      analysisChecklist: v.analysisChecklist,
+      pass1Report: meta.pass1Report,
+      analysisEngine: 'vision-ai-freeform',
+      confidenceNote: freeformAssembly.summary,
+    },
+    palette: {
+      primary: v.primaryHex,
+      secondary: v.secondaryHex,
+      accent: v.accentHex,
+      rim: v.accentHex,
+      rimInner: '#1b222c',
+    },
+    materialProfile,
+    chassisStyle: 'photo-scratch',
+    chassisWidth: v.chassisWidth,
+    chassisHeight: v.chassisHeight,
+    chassisLength: v.chassisLength,
+    groundClearance: 0.1,
+    hasFrontWedge: false,
+    wedgeLength: 0.7,
+    hasGroundForks: false,
+    wheelRadius: maxWheelR,
+    wheelWidth: avgWheelW,
+    wheelTrackOffset: 0.04,
+    wheelBaseRatio: 0.64,
+    weaponType: 'photo-custom-weapon',
+    weaponScale: 1.0,
+    massKg: Math.round(34 + v.chassisWidth * v.chassisLength * 2.4),
+    armorHp: 540,
+  };
+
+  return {
+    ...base,
+    partsList: buildDetailedPartsList(base),
+  };
+}
+
 /**
- * Analyzes an input photo (user upload OR built-in preset) using Computer Vision silhouette,
- * 12-hue color clustering, and shape feature extraction, then generates a 57~66 part CAD Blueprint!
+ * Analyzes an uploaded AI BattleBot photo (or upgraded reference preset) into a full 3D CAD Blueprint.
  */
 export async function analyzePhotoToCADBlueprint(
   imageUrl: string,
@@ -1360,88 +1462,32 @@ export async function analyzePhotoToCADBlueprint(
   // === USER UPLOADED PHOTO: 100% PURE LARGE VISION AI 2-PASS PARAMETRIC BLUEPRINT (ZERO PRESET MATCHING!) ===
   if (!options.isPreset) {
     const pureRes = await requestPureVisionBlueprint(imageUrl, options.hintText ?? '');
-    const v = pureRes.result;
-    const maxWheelR =
-      v.wheels.length > 0
-        ? Math.max(...v.wheels.map((wh) => wh.radius))
-        : Math.round(Math.max(0.28, Math.min(0.5, v.chassisHeight * 0.58)) * 100) / 100;
-    const avgWheelW =
-      v.wheels.length > 0
-        ? Math.round((v.wheels.reduce((s, wh) => s + wh.width, 0) / v.wheels.length) * 100) / 100
-        : 0.28;
-
-    const freeformAssembly = {
-      summary: `[${pureRes.provider}:${pureRes.model} · ${pureRes.elapsedSec}s] ${v.notes}`,
-      source: 'vision-ai-freeform' as const,
-      chassisBlocks: v.chassisBlocks,
-      wheels: v.wheels,
-      weaponJoints: v.weaponJoints,
-    };
-
-    const materialProfile: MaterialAnalysisProfile = {
-      finish: v.finish,
-      finishLabel: finishLabelOf(v.finish),
-      metalness: v.finish === 'brushed-gunmetal' ? 0.78 : v.finish === 'matte-titanium' ? 0.48 : 0.64,
-      roughness: v.finish === 'brushed-gunmetal' ? 0.34 : v.finish === 'matte-titanium' ? 0.56 : 0.32,
-      wearIntensity: 0.35,
-      accentIsEmissive: true,
-      accentPlacementSummary: '대형 비전 AI가 사진에서 직접 설계한 부위별 도장·발광 포인트',
-    };
-
-    const base: Omit<RobotCADBlueprint, 'partsList'> = {
+    return buildBlueprintFromVisionResult(pureRes.result, imageUrl, {
       id: options.id ?? `pure-cad-${Date.now().toString(36)}`,
-      name: v.robotName || options.name.trim() || 'AI BLUEPRINT BOT',
-      sourceImageUrl: imageUrl,
-      freeformAssembly,
-      scratchBlocks: v.chassisBlocks,
-      wheelStyle: 'standard-4wd',
-      secondaryAttachment: 'none',
-      recognitionReport: {
-        isCustomUpload: true,
-        detectedAspect: Math.round((v.chassisLength / Math.max(0.2, v.chassisHeight)) * 100) / 100,
-        silhouetteFillRatio: 100,
-        detectedWeaponLabel:
-          v.weaponJoints.length > 0
-            ? v.weaponJoints.map((j) => j.name).join(' + ')
-            : '대형 AI 직접 설계 무기',
-        detectedStyleLabel: `${pureRes.model} 백지 CAD 도면 직접 설계`,
-        detectedWheelLabel: `자유 배치 구동부 ${v.wheels.length}모듈 (최대 Ø${(maxWheelR * 2).toFixed(2)}m)`,
-        dominantColorsHex: [v.primaryHex, v.secondaryHex, v.accentHex],
-        analysisChecklist: v.analysisChecklist,
-        pass1Report: pureRes.pass1Report,
-        analysisEngine: 'vision-ai-freeform',
-        confidenceNote: freeformAssembly.summary,
-      },
-      palette: {
-        primary: v.primaryHex,
-        secondary: v.secondaryHex,
-        accent: v.accentHex,
-        rim: v.accentHex,
-        rimInner: '#1b222c',
-      },
-      materialProfile,
-      chassisStyle: 'photo-scratch',
-      chassisWidth: v.chassisWidth,
-      chassisHeight: v.chassisHeight,
-      chassisLength: v.chassisLength,
-      groundClearance: 0.1,
-      hasFrontWedge: false,
-      wedgeLength: 0.7,
-      hasGroundForks: false,
-      wheelRadius: maxWheelR,
-      wheelWidth: avgWheelW,
-      wheelTrackOffset: 0.04,
-      wheelBaseRatio: 0.64,
-      weaponType: 'photo-custom-weapon',
-      weaponScale: 1.0,
-      massKg: Math.round(34 + v.chassisWidth * v.chassisLength * 2.4),
-      armorHp: 540,
-    };
+      name: options.name.trim() || 'AI BLUEPRINT BOT',
+      modelLabel: pureRes.model,
+      summaryPrefix: `[${pureRes.provider}:${pureRes.model} · ${pureRes.elapsedSec}s] `,
+      pass1Report: pureRes.pass1Report,
+      isCustomUpload: true,
+    });
+  }
 
-    return {
-      ...base,
-      partsList: buildDetailedPartsList(base),
-    };
+  // === UPGRADED AI PRESETS (Generated with the upgraded Vision AI CAD pipeline!) ===
+  const presetKey = (options.id ?? '').replace(/^enemy-/, '');
+  const presetPayload = (upgradedPresetsRaw as Record<string, unknown>)[presetKey];
+  if (presetPayload && typeof presetPayload === 'object') {
+    const parsed = parseVisionCADJson(JSON.stringify(presetPayload), 'gemini-3-flash-preview');
+    if (parsed) {
+      return buildBlueprintFromVisionResult(parsed, imageUrl, {
+        id: options.id ?? presetKey,
+        name: options.name.trim() || parsed.robotName || presetKey,
+        modelLabel: 'gemini-3-flash-preview',
+        summaryPrefix: '[업그레이드 Vision AI 설계] ',
+        isCustomUpload: false,
+        accentIsEmissive: options.accentIsEmissive,
+        accentPlacement: options.accentPlacement,
+      });
+    }
   }
 
   // === BUILT-IN REFERENCE PRESETS ONLY (for Arena Rival / Quick Preview) ===

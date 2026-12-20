@@ -100,7 +100,8 @@ CRITICAL QUALITY & ENGINEERING RULES:
    - Every wheel MUST have a clean horizontal steel axle connecting its hub directly into the chassis side wall.
    - Every root weapon joint's "pivot" MUST sit solidly on a chassis mount/pylon, and every part in "weaponJoints[].parts[]" MUST connect continuously back to [0, 0, 0].
 4. COMBAT-EFFECTIVE WEAPON REACH, ZERO SELF-OVERLAP & BALANCED CoM:
-   - The weapon's striking edge/tip MUST protrude cleanly beyond the front/side chassis bumper (at least +0.35m ahead of the front hull, or +0.25m radially for 360° ring spinners) so it physically hits opponent robots!
+   - The weapon's striking edge/tip MUST protrude cleanly beyond the front/side chassis bumper (including any front auxiliary wedge/ramp/forks — at least +0.35m ahead of the frontmost hull/ramp edge, or +0.25m radially for 360° ring spinners) so it physically hits opponent robots!
+   - OVERHEAD DOWNWARD-STRIKE HITBOX CHECK: For overhead downward-striking weapons (hammersaw, overhead hammer, hydraulic crusher — blades/rollers exempt), verify that the striking head hitbox at its downward strike angle lands STRICTLY IN FRONT OF the front wedge/auxiliary ramp (tip_z <= hull_and_ramp_min_z - 0.25) so it never hits its own front ramp!
    - ZERO SELF-INTERSECTION (CRITICAL!): For front horizontal spinners (OBSIDIAN REAPER / Tombstone style), the spinning blade's FULL 360° circle MUST clear the front chassis wall and front wheels (pivot_z + blade_radius <= hull_front_z - 0.05) — mount it on a clean overhanging top boom above the blade plane so the blade NEVER slices through its own body! (Centered 360° full-body ring spinners surrounding the hull externally like VORTEX RING are allowed.)
    - Keep heavy weapons balanced over the wheelbase so activating the weapon does NOT shift the Center of Mass (CoM) violently or tip the robot forward!
    - Keep weapon parts above the arena floor (y > -maxWheelRadius + 0.05) at rest/spin.
