@@ -243,9 +243,16 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.enablePan = false;
-    controls.minDistance = 4.0;
-    controls.maxDistance = 28.0;
+    controls.enableZoom = true;
+    controls.zoomSpeed = 1.2;
+    controls.minDistance = 2.5;
+    controls.maxDistance = 34.0;
     controls.maxPolarAngle = Math.PI * 0.48;
+    controls.mouseButtons = {
+      LEFT: null,
+      MIDDLE: THREE.MOUSE.DOLLY,
+      RIGHT: THREE.MOUSE.ROTATE,
+    };
     controls.target.set(0, 0.5, 0);
 
     scene.add(new THREE.AmbientLight('#ffffff', 0.7));
@@ -1714,5 +1721,11 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     };
   }, [blueprint, enemyBlueprint, resetCounter, virtualKeysRef, multiplayerMode, matchId, remotePlayerName]);
 
-  return <div ref={mountRef} className="w-full h-full" />;
+  return (
+    <div
+      ref={mountRef}
+      className="w-full h-full"
+      onContextMenu={(e) => e.preventDefault()}
+    />
+  );
 };
