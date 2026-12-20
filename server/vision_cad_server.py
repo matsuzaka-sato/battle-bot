@@ -14,12 +14,16 @@ BattleBot Pure 2-Pass Large Vision AI Parametric CAD Blueprint Server
 
 import asyncio
 import base64
+import hashlib
+import hmac
 import io
 import json
 import math
 import os
 import random
 import re
+import secrets
+import sqlite3
 import threading
 import time
 import uuid
@@ -28,7 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, File, Form, Header, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -1483,6 +1487,388 @@ async def ws_lobby_chat(ws: WebSocket):
                 "onlineCount": len(LOBBY_CHAT_CLIENTS),
             }
         )
+
+
+# =============================================================================
+# ACCOUNT AUTHENTICATION & MASTER ADMIN APPROVAL MAILBOX SYSTEM
+# - Passwords hashed with scrypt + per-user random salt (never stored in plaintext)
+# - Signups enter 'pending' state until Master account (SATO) approves in Mailbox
+# - Approved users can log in and automatically use their ID as nickname
+# - Rejected users cannot log in (and active sessions are revoked immediately)
+# =============================================================================
+AUTH_DB_PATH = Path(os.environ.get("AUTH_DB_PATH", str(SERVER_DIR / "data" / "auth.db")))
+AUTH_DB_LOCK = threading.Lock()
+MASTER_ACCOUNT_ID = "SATO"
+MASTER_ACCOUNT_PW = "baghasatnag@"
+
+
+def _hash_password(password: str, salt_hex: Optional[str] = None) -> Tuple[str, str]:
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+    dk = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=2**14,
+        r=8,
+        p=1,
+        dklen=32,
+    )
+    return salt.hex(), dk.hex()
+
+
+def _verify_password(password: str, salt_hex: str, expected_hash_hex: str) -> bool:
+    try:
+        _, calc_hex = _hash_password(password, salt_hex)
+        return hmac.compare_digest(calc_hex, expected_hash_hex)
+    except Exception:
+        return False
+
+
+def _open_auth_db() -> sqlite3.Connection:
+    AUTH_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(AUTH_DB_PATH), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_auth_db() -> None:
+    with AUTH_DB_LOCK:
+        conn = _open_auth_db()
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    user_id TEXT PRIMARY KEY COLLATE NOCASE,
+                    password_salt TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'user',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_at REAL NOT NULL,
+                    decided_at REAL,
+                    decided_by TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                )
+                """
+            )
+            # Ensure Master account (SATO) always exists and is approved
+            row = conn.execute(
+                "SELECT user_id, password_salt, password_hash, role, status FROM users WHERE user_id = ? COLLATE NOCASE",
+                (MASTER_ACCOUNT_ID,),
+            ).fetchone()
+            now = time.time()
+            if row is None:
+                salt_hex, hash_hex = _hash_password(MASTER_ACCOUNT_PW)
+                conn.execute(
+                    """
+                    INSERT INTO users (user_id, password_salt, password_hash, role, status, created_at, decided_at, decided_by)
+                    VALUES (?, ?, ?, 'master', 'approved', ?, ?, 'SYSTEM')
+                    """,
+                    (MASTER_ACCOUNT_ID, salt_hex, hash_hex, now, now),
+                )
+            else:
+                if (
+                    row["role"] != "master"
+                    or row["status"] != "approved"
+                    or not _verify_password(MASTER_ACCOUNT_PW, row["password_salt"], row["password_hash"])
+                ):
+                    salt_hex, hash_hex = _hash_password(MASTER_ACCOUNT_PW)
+                    conn.execute(
+                        """
+                        UPDATE users
+                        SET user_id = ?, password_salt = ?, password_hash = ?, role = 'master', status = 'approved'
+                        WHERE user_id = ? COLLATE NOCASE
+                        """,
+                        (MASTER_ACCOUNT_ID, salt_hex, hash_hex, MASTER_ACCOUNT_ID),
+                    )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+init_auth_db()
+
+
+def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
+    if not authorization:
+        return None
+    parts = authorization.strip().split(" ", 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer":
+        tok = parts[1].strip()
+        return tok if tok else None
+    return None
+
+
+def _get_session_user(token: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not token:
+        return None
+    with AUTH_DB_LOCK:
+        conn = _open_auth_db()
+        try:
+            row = conn.execute(
+                """
+                SELECT u.user_id, u.role, u.status
+                FROM sessions s
+                JOIN users u ON u.user_id = s.user_id COLLATE NOCASE
+                WHERE s.token = ?
+                """,
+                (token,),
+            ).fetchone()
+            if row is None or row["status"] != "approved":
+                return None
+            return {
+                "id": row["user_id"],
+                "nickname": row["user_id"],
+                "role": row["role"],
+                "status": row["status"],
+            }
+        finally:
+            conn.close()
+
+
+def _count_pending_requests(conn: sqlite3.Connection) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM users WHERE role != 'master' AND status = 'pending'"
+    ).fetchone()
+    return int(row["cnt"]) if row else 0
+
+
+@app.post("/api/auth/register")
+async def auth_register(payload: Dict[str, Any] = Body(...)):
+    raw_id = str(payload.get("id") or "").strip()
+    raw_pw = str(payload.get("password") or "")
+
+    if len(raw_id) < 2 or len(raw_id) > 20:
+        raise HTTPException(status_code=400, detail="ID는 2~20자로 입력해 주세요.")
+    if re.search(r"\s", raw_id):
+        raise HTTPException(status_code=400, detail="ID에는 공백을 포함할 수 없습니다.")
+    if len(raw_pw) < 4 or len(raw_pw) > 64:
+        raise HTTPException(status_code=400, detail="비밀번호는 4자 이상 입력해 주세요.")
+
+    salt_hex, hash_hex = _hash_password(raw_pw)
+    now = time.time()
+
+    with AUTH_DB_LOCK:
+        conn = _open_auth_db()
+        try:
+            existing = conn.execute(
+                "SELECT user_id, status FROM users WHERE user_id = ? COLLATE NOCASE",
+                (raw_id,),
+            ).fetchone()
+            if existing is not None:
+                st = existing["status"]
+                if st == "pending":
+                    raise HTTPException(
+                        status_code=409,
+                        detail="이미 가입 신청이 접수되어 승인 대기 중인 ID입니다.",
+                    )
+                if st == "rejected":
+                    raise HTTPException(
+                        status_code=409,
+                        detail="비허가 처리된 ID입니다. 마스터 관리자에게 문의하거나 다른 ID를 사용해 주세요.",
+                    )
+                raise HTTPException(status_code=409, detail="이미 사용 중인 ID입니다.")
+
+            conn.execute(
+                """
+                INSERT INTO users (user_id, password_salt, password_hash, role, status, created_at)
+                VALUES (?, ?, ?, 'user', 'pending', ?)
+                """,
+                (raw_id, salt_hex, hash_hex, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    return {
+        "ok": True,
+        "id": raw_id,
+        "status": "pending",
+        "message": f"[{raw_id}] 계정 생성 신청이 접수되었습니다. 마스터 승인 후 로그인할 수 있습니다.",
+    }
+
+
+@app.post("/api/auth/login")
+async def auth_login(payload: Dict[str, Any] = Body(...)):
+    raw_id = str(payload.get("id") or "").strip()
+    raw_pw = str(payload.get("password") or "")
+    if not raw_id or not raw_pw:
+        raise HTTPException(status_code=400, detail="ID와 비밀번호를 모두 입력해 주세요.")
+
+    with AUTH_DB_LOCK:
+        conn = _open_auth_db()
+        try:
+            row = conn.execute(
+                "SELECT user_id, password_salt, password_hash, role, status FROM users WHERE user_id = ? COLLATE NOCASE",
+                (raw_id,),
+            ).fetchone()
+            if row is None or not _verify_password(raw_pw, row["password_salt"], row["password_hash"]):
+                raise HTTPException(status_code=401, detail="ID 또는 비밀번호가 올바르지 않습니다.")
+
+            status = row["status"]
+            if status == "pending":
+                raise HTTPException(
+                    status_code=403,
+                    detail="아직 마스터 계정의 가입 허가 대기 중입니다. 허가 완료 후 로그인해 주세요.",
+                )
+            if status == "rejected":
+                raise HTTPException(
+                    status_code=403,
+                    detail="가입 신청이 비허가 처리되어 로그인할 수 없습니다.",
+                )
+
+            token = secrets.token_urlsafe(32)
+            conn.execute(
+                "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
+                (token, row["user_id"], time.time()),
+            )
+            pending_count = _count_pending_requests(conn) if row["role"] == "master" else 0
+            conn.commit()
+            return {
+                "ok": True,
+                "token": token,
+                "user": {
+                    "id": row["user_id"],
+                    "nickname": row["user_id"],
+                    "role": row["role"],
+                    "status": row["status"],
+                },
+                "pendingCount": pending_count,
+            }
+        finally:
+            conn.close()
+
+
+@app.get("/api/auth/me")
+async def auth_me(authorization: Optional[str] = Header(default=None)):
+    token = _extract_bearer_token(authorization)
+    user = _get_session_user(token)
+    if not user:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+    pending_count = 0
+    if user["role"] == "master":
+        with AUTH_DB_LOCK:
+            conn = _open_auth_db()
+            try:
+                pending_count = _count_pending_requests(conn)
+            finally:
+                conn.close()
+    return {"ok": True, "user": user, "pendingCount": pending_count}
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(authorization: Optional[str] = Header(default=None)):
+    token = _extract_bearer_token(authorization)
+    if token:
+        with AUTH_DB_LOCK:
+            conn = _open_auth_db()
+            try:
+                conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+                conn.commit()
+            finally:
+                conn.close()
+    return {"ok": True}
+
+
+@app.get("/api/auth/admin/mail")
+async def auth_admin_mail(authorization: Optional[str] = Header(default=None)):
+    token = _extract_bearer_token(authorization)
+    user = _get_session_user(token)
+    if not user or user["role"] != "master":
+        raise HTTPException(status_code=403, detail="마스터 계정만 접근할 수 있습니다.")
+
+    with AUTH_DB_LOCK:
+        conn = _open_auth_db()
+        try:
+            rows = conn.execute(
+                """
+                SELECT user_id, status, created_at, decided_at, decided_by
+                FROM users
+                WHERE role != 'master'
+                ORDER BY
+                    CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+                    created_at DESC
+                """
+            ).fetchall()
+            items = [
+                {
+                    "id": r["user_id"],
+                    "status": r["status"],
+                    "createdAt": int(r["created_at"] * 1000),
+                    "decidedAt": int(r["decided_at"] * 1000) if r["decided_at"] else None,
+                    "decidedBy": r["decided_by"],
+                }
+                for r in rows
+            ]
+            pending_count = sum(1 for item in items if item["status"] == "pending")
+            return {"ok": True, "pendingCount": pending_count, "requests": items}
+        finally:
+            conn.close()
+
+
+@app.post("/api/auth/admin/decision")
+async def auth_admin_decision(
+    payload: Dict[str, Any] = Body(...),
+    authorization: Optional[str] = Header(default=None),
+):
+    token = _extract_bearer_token(authorization)
+    user = _get_session_user(token)
+    if not user or user["role"] != "master":
+        raise HTTPException(status_code=403, detail="마스터 계정만 처리할 수 있습니다.")
+
+    target_id = str(payload.get("userId") or "").strip()
+    decision = str(payload.get("decision") or "").strip().lower()
+    if not target_id or decision not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="올바른 대상 ID와 처리 결과(approve/reject)를 지정해 주세요.")
+    if target_id.lower() == MASTER_ACCOUNT_ID.lower():
+        raise HTTPException(status_code=400, detail="마스터 계정 상태는 변경할 수 없습니다.")
+
+    new_status = "approved" if decision == "approve" else "rejected"
+    now = time.time()
+
+    with AUTH_DB_LOCK:
+        conn = _open_auth_db()
+        try:
+            existing = conn.execute(
+                "SELECT user_id FROM users WHERE user_id = ? COLLATE NOCASE",
+                (target_id,),
+            ).fetchone()
+            if existing is None:
+                raise HTTPException(status_code=404, detail="해당 가입 신청 계정을 찾을 수 없습니다.")
+
+            actual_id = existing["user_id"]
+            conn.execute(
+                """
+                UPDATE users
+                SET status = ?, decided_at = ?, decided_by = ?
+                WHERE user_id = ? COLLATE NOCASE
+                """,
+                (new_status, now, user["id"], actual_id),
+            )
+            if new_status == "rejected":
+                # Immediately kick out any active session for rejected accounts
+                conn.execute("DELETE FROM sessions WHERE user_id = ? COLLATE NOCASE", (actual_id,))
+            pending_count = _count_pending_requests(conn)
+            conn.commit()
+            return {
+                "ok": True,
+                "userId": actual_id,
+                "status": new_status,
+                "pendingCount": pending_count,
+                "message": (
+                    f"[{actual_id}] 계정이 허가되었습니다. 이제 로그인할 수 있습니다."
+                    if new_status == "approved"
+                    else f"[{actual_id}] 계정이 비허가 처리되었습니다. 로그인할 수 없습니다."
+                ),
+            }
+        finally:
+            conn.close()
 
 
 # =============================================================================

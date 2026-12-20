@@ -11,9 +11,11 @@ import {
   Flame,
   Globe,
   ImagePlus,
+  KeyRound,
   Layers,
   Loader2,
   LogOut,
+  Mail,
   Palette,
   Pause,
   Play,
@@ -26,6 +28,7 @@ import {
   Swords,
   Trash2,
   Trophy,
+  UserPlus,
   Users,
   Wifi,
   Wrench,
@@ -73,6 +76,15 @@ import { RoomChatPanel } from './components/RoomChatPanel';
 import { OnlineBattleChatWindow } from './components/OnlineBattleChatWindow';
 import { GlobalLobbyChatPanel } from './components/GlobalLobbyChatPanel';
 import { RobotStatusHud } from './components/RobotStatusHud';
+import { AuthDialogModal, MasterMailModal } from './components/AuthModals';
+import {
+  AuthUser,
+  fetchCurrentUser,
+  fetchMasterMail,
+  loadSavedAuthToken,
+  logoutAccount,
+  saveAuthToken,
+} from './auth/authClient';
 import { evaluateWeaponEngineeringSafety } from './cad/weaponSafetyAudit';
 import { BlueprintDiagram2D } from './components/BlueprintDiagram2D';
 import { CADForgePreview3D, ForgeStep } from './components/CADForgePreview3D';
@@ -367,11 +379,85 @@ export function App() {
   const [arenaTelemetry, setArenaTelemetry] =
     useState<ArenaBattleTelemetry>(INITIAL_ARENA_TELEMETRY);
 
+  // === Account Auth & Master Approval Mailbox State ===
+  const [authToken, setAuthToken] = useState<string | null>(() => loadSavedAuthToken());
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | null>(null);
+  const [masterMailOpen, setMasterMailOpen] = useState(false);
+  const [masterPendingCount, setMasterPendingCount] = useState(0);
+
   // === Online 1v1 PvP Multiplayer State ===
   const roomClientRef = useRef<MultiplayerRoomClient | null>(null);
   const [pvpNickname, setPvpNickname] = useState(
     () => `PILOT-${Math.floor(100 + Math.random() * 900)}`
   );
+
+  // Restore saved login session on startup and automatically lock nickname to ID
+  useEffect(() => {
+    if (!authToken) {
+      setAuthUser(null);
+      setMasterPendingCount(0);
+      return;
+    }
+    let cancelled = false;
+    void fetchCurrentUser(authToken).then((res) => {
+      if (cancelled) return;
+      if (res) {
+        setAuthUser(res.user);
+        setMasterPendingCount(res.pendingCount);
+        setPvpNickname(res.user.id);
+      } else {
+        saveAuthToken(null);
+        setAuthToken(null);
+        setAuthUser(null);
+        setMasterPendingCount(0);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken]);
+
+  // Keep master pending signup badge updated every 12 seconds while logged in as SATO
+  useEffect(() => {
+    if (!authToken || authUser?.role !== 'master') return;
+    let cancelled = false;
+    const pollMail = async () => {
+      try {
+        const res = await fetchMasterMail(authToken);
+        if (!cancelled) setMasterPendingCount(res.pendingCount);
+      } catch {
+        // ignore transient network glitches
+      }
+    };
+    const id = window.setInterval(() => void pollMail(), 12000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [authToken, authUser?.role]);
+
+  const handleLoginSuccess = (token: string, user: AuthUser, pendingCount: number) => {
+    saveAuthToken(token);
+    setAuthToken(token);
+    setAuthUser(user);
+    setMasterPendingCount(pendingCount);
+    setPvpNickname(user.id);
+    if (user.role === 'master') {
+      setMasterMailOpen(true);
+    }
+  };
+
+  const handleLogout = async () => {
+    const tok = authToken;
+    saveAuthToken(null);
+    setAuthToken(null);
+    setAuthUser(null);
+    setMasterMailOpen(false);
+    setMasterPendingCount(0);
+    setPvpNickname(`PILOT-${Math.floor(100 + Math.random() * 900)}`);
+    await logoutAccount(tok);
+  };
   const [pvpJoinCode, setPvpJoinCode] = useState('');
   const [pvpRole, setPvpRole] = useState<RoomRole | null>(null);
   const [pvpPlayerId, setPvpPlayerId] = useState('');
@@ -1045,6 +1131,64 @@ export function App() {
               >
                 <Globe className="w-3.5 h-3.5" />
                 온라인 대전하기
+              </button>
+            </div>
+          )}
+
+          {/* Account Auth Controls (Sign Up / Log In / Master Mailbox / Logged-in ID) */}
+          <div className="h-5 w-px bg-slate-700/80 mx-0.5" />
+          {!authUser ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setAuthModalMode('register')}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-sky-300 transition"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                회원가입
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthModalMode('login')}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white shadow-sm transition"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                로그인
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5">
+              {authUser.role === 'master' && (
+                <button
+                  type="button"
+                  onClick={() => setMasterMailOpen(true)}
+                  className="relative flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600/90 hover:bg-amber-500 border border-amber-400/70 text-xs font-bold text-slate-950 shadow transition"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  메일함
+                  {masterPendingCount > 0 && (
+                    <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-mono font-black animate-pulse">
+                      {masterPendingCount}
+                    </span>
+                  )}
+                </button>
+              )}
+              <span className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-xs font-mono font-bold text-cyan-300 flex items-center gap-1.5">
+                {authUser.role === 'master' && (
+                  <span className="px-1 py-0.2 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[9px] font-black">
+                    MASTER
+                  </span>
+                )}
+                {authUser.id}
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/70 border border-slate-700 text-xs font-semibold text-slate-300 hover:text-rose-200 transition"
+                title="로그아웃"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                로그아웃
               </button>
             </div>
           )}
@@ -2689,16 +2833,28 @@ export function App() {
                     </div>
 
                     <div className="space-y-1.5">
-                      <label className="text-xs font-semibold text-slate-300 block">
-                        내 닉네임
+                      <label className="text-xs font-semibold text-slate-300 flex items-center justify-between">
+                        <span>내 닉네임</span>
+                        {authUser && (
+                          <span className="text-[10px] font-mono text-emerald-400">
+                            로그인 ID 자동 적용
+                          </span>
+                        )}
                       </label>
                       <input
                         type="text"
-                        value={pvpNickname}
+                        value={authUser ? authUser.id : pvpNickname}
                         maxLength={20}
-                        onChange={(e) => setPvpNickname(e.target.value)}
+                        readOnly={Boolean(authUser)}
+                        onChange={(e) => {
+                          if (!authUser) setPvpNickname(e.target.value);
+                        }}
                         placeholder="게임에서 사용할 닉네임"
-                        className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-semibold text-white focus:outline-none focus:border-indigo-500"
+                        className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold focus:outline-none ${
+                          authUser
+                            ? 'bg-slate-900 border-emerald-700/60 text-emerald-300 cursor-not-allowed'
+                            : 'bg-slate-950 border-slate-700 text-white focus:border-indigo-500'
+                        }`}
                       />
                     </div>
 
@@ -3875,6 +4031,25 @@ export function App() {
             </div>
           </aside>
         </div>
+      )}
+
+      {/* Account Registration & Login Modal */}
+      {authModalMode && (
+        <AuthDialogModal
+          mode={authModalMode}
+          onClose={() => setAuthModalMode(null)}
+          onSwitchMode={(nextMode) => setAuthModalMode(nextMode)}
+          onLoginSuccess={handleLoginSuccess}
+        />
+      )}
+
+      {/* Master Admin Approval Mailbox Modal (SATO only) */}
+      {masterMailOpen && authToken && authUser?.role === 'master' && (
+        <MasterMailModal
+          token={authToken}
+          onClose={() => setMasterMailOpen(false)}
+          onPendingCountChange={setMasterPendingCount}
+        />
       )}
     </div>
   );

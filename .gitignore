@@ -5,4 +5,5 @@ dist/
 *.pyc
 __pycache__/
 server/TripoSR/
+server/data/
 public/generated-models/
