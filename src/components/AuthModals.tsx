@@ -1,14 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   KeyRound,
+  Lock,
   Mail,
   RefreshCw,
   ShieldCheck,
+  Trash2,
+  UserCog,
   UserPlus,
+  Users,
   X,
-  XCircle,
 } from 'lucide-react';
 import {
   AuthUser,
@@ -17,6 +23,8 @@ import {
   loginAccount,
   MasterMailItem,
   registerAccount,
+  updateApprovedUser,
+  verifyMasterSecurityCode,
 } from '../auth/authClient';
 
 interface AuthDialogModalProps {
@@ -101,6 +109,13 @@ export const AuthDialogModal: React.FC<AuthDialogModalProps> = ({
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-4">
+          {mode === 'register' && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-amber-950/70 border border-amber-500/70 flex items-center gap-2 text-xs font-bold text-amber-200">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>개인정보 입력 금지, 그냥 놀이용임</span>
+            </div>
+          )}
+
           <div className="text-xs text-slate-400 leading-relaxed">
             {mode === 'register'
               ? '사용할 ID와 비밀번호를 입력해 계정 생성을 신청하세요. 마스터 관리자의 허가가 완료되면 로그인할 수 있으며, 닉네임은 ID로 자동 설정됩니다.'
@@ -209,19 +224,33 @@ export const MasterMailModal: React.FC<MasterMailModalProps> = ({
   onClose,
   onPendingCountChange,
 }) => {
-  const [requests, setRequests] = useState<MasterMailItem[]>([]);
+  const [activeSection, setActiveSection] = useState<'pending' | 'users'>('pending');
+  const [pendingRequests, setPendingRequests] = useState<MasterMailItem[]>([]);
+  const [approvedUsers, setApprovedUsers] = useState<MasterMailItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [filter, setFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Collapsible per-user popup state (collapsed by default; click user row to expand!)
+  const [expandedUserId, setExpandedUserId] = useState<string | null>(null);
+  const [unlockedUserId, setUnlockedUserId] = useState<string | null>(null);
+  const [verifiedCode, setVerifiedCode] = useState('');
+  const [codeDraft, setCodeDraft] = useState('');
+  const [codeChecking, setCodeChecking] = useState(false);
+  const [codeError, setCodeError] = useState<string | null>(null);
+
+  // Edit form fields inside the unlocked user popup
+  const [newIdDraft, setNewIdDraft] = useState('');
+  const [newPasswordDraft, setNewPasswordDraft] = useState('');
 
   const loadMail = async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
       const res = await fetchMasterMail(token);
-      setRequests(res.requests);
+      setPendingRequests(res.pendingRequests);
+      setApprovedUsers(res.approvedUsers);
       onPendingCountChange(res.pendingCount);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '메일함을 불러오지 못했습니다.');
@@ -234,7 +263,7 @@ export const MasterMailModal: React.FC<MasterMailModalProps> = ({
     void loadMail();
   }, [token]);
 
-  const handleDecision = async (targetId: string, decision: 'approve' | 'reject') => {
+  const handlePendingDecision = async (targetId: string, decision: 'approve' | 'reject') => {
     setBusyId(targetId);
     setFeedback(null);
     setErrorMsg(null);
@@ -242,13 +271,7 @@ export const MasterMailModal: React.FC<MasterMailModalProps> = ({
       const res = await decideSignupRequest(token, targetId, decision);
       setFeedback(res.message);
       onPendingCountChange(res.pendingCount);
-      setRequests((prev) =>
-        prev.map((item) =>
-          item.id === res.userId
-            ? { ...item, status: res.status, decidedAt: Date.now() }
-            : item
-        )
-      );
+      await loadMail();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '처리 중 오류가 발생했습니다.');
     } finally {
@@ -256,12 +279,118 @@ export const MasterMailModal: React.FC<MasterMailModalProps> = ({
     }
   };
 
-  const pendingCount = requests.filter((r) => r.status === 'pending').length;
-  const approvedCount = requests.filter((r) => r.status === 'approved').length;
-  const rejectedCount = requests.filter((r) => r.status === 'rejected').length;
+  const toggleUserPopup = (userId: string) => {
+    setCodeError(null);
+    setFeedback(null);
+    setErrorMsg(null);
+    if (expandedUserId === userId) {
+      // Collapse & re-lock
+      setExpandedUserId(null);
+      setUnlockedUserId(null);
+      setVerifiedCode('');
+      setCodeDraft('');
+      setNewIdDraft('');
+      setNewPasswordDraft('');
+    } else {
+      // Expand this user's popup (starts locked behind security code!)
+      setExpandedUserId(userId);
+      setUnlockedUserId(null);
+      setVerifiedCode('');
+      setCodeDraft('');
+      setNewIdDraft(userId);
+      setNewPasswordDraft('');
+    }
+  };
 
-  const visibleRequests =
-    filter === 'all' ? requests : requests.filter((r) => r.status === filter);
+  const handleVerifyCode = async (userId: string) => {
+    setCodeError(null);
+    if (!codeDraft.trim()) {
+      setCodeError('보안 코드를 입력해 주세요.');
+      return;
+    }
+    setCodeChecking(true);
+    try {
+      await verifyMasterSecurityCode(token, codeDraft);
+      setUnlockedUserId(userId);
+      setVerifiedCode(codeDraft.trim());
+      setNewIdDraft(userId);
+      setNewPasswordDraft('');
+    } catch (err) {
+      setCodeError(err instanceof Error ? err.message : '보안 코드가 올바르지 않습니다.');
+    } finally {
+      setCodeChecking(false);
+    }
+  };
+
+  const handleChangeUserId = async (userId: string) => {
+    const nextId = newIdDraft.trim();
+    if (!nextId || nextId === userId) {
+      setErrorMsg('현재와 다른 새 ID를 입력해 주세요.');
+      return;
+    }
+    setBusyId(userId);
+    setFeedback(null);
+    setErrorMsg(null);
+    try {
+      const res = await updateApprovedUser(token, {
+        userId,
+        securityCode: verifiedCode,
+        newUserId: nextId,
+      });
+      setFeedback(res.message);
+      setExpandedUserId(res.newUserId);
+      setUnlockedUserId(res.newUserId);
+      setNewIdDraft(res.newUserId);
+      await loadMail();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'ID 변경에 실패했습니다.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleChangeUserPassword = async (userId: string) => {
+    if (newPasswordDraft.length < 4) {
+      setErrorMsg('새 비밀번호는 4자 이상 입력해 주세요.');
+      return;
+    }
+    setBusyId(userId);
+    setFeedback(null);
+    setErrorMsg(null);
+    try {
+      const res = await updateApprovedUser(token, {
+        userId,
+        securityCode: verifiedCode,
+        newPassword: newPasswordDraft,
+      });
+      setFeedback(res.message);
+      setNewPasswordDraft('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '비밀번호 변경에 실패했습니다.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRevokeApprovedUser = async (userId: string) => {
+    setBusyId(userId);
+    setFeedback(null);
+    setErrorMsg(null);
+    try {
+      const res = await decideSignupRequest(token, userId, 'reject', verifiedCode);
+      setFeedback(res.message);
+      onPendingCountChange(res.pendingCount);
+      setExpandedUserId(null);
+      setUnlockedUserId(null);
+      setVerifiedCode('');
+      setCodeDraft('');
+      await loadMail();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '유저 비허가 처리에 실패했습니다.');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const formatTime = (ms: number) => {
     try {
@@ -282,24 +411,24 @@ export const MasterMailModal: React.FC<MasterMailModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[82vh] bg-slate-900 border border-amber-500/50 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-2xl max-h-[84vh] bg-slate-900 border border-pink-500/50 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-slate-800 bg-slate-950/80 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center">
-              <Mail className="w-4 h-4 text-amber-300" />
+            <div className="w-8 h-8 rounded-xl bg-pink-500/20 border border-pink-400/50 flex items-center justify-center">
+              <Mail className="w-4 h-4 text-pink-300" />
             </div>
             <div>
               <h2 className="text-sm font-bold text-white flex items-center gap-2">
-                마스터 메일함 (가입 신청 승인 관리)
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/50 text-amber-300">
+                마스터 메일함 · 유저 관리
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-pink-500/20 border border-pink-400/50 text-pink-300">
                   MASTER · SATO
                 </span>
               </h2>
               <p className="text-[11px] text-slate-400">
-                회원가입 신청을 확인하고 허가 또는 비허가할 수 있습니다.
+                허가된 계정은 유저 목록으로 이동하며, 비허가 시 목록에서 즉시 삭제됩니다.
               </p>
             </div>
           </div>
@@ -323,32 +452,44 @@ export const MasterMailModal: React.FC<MasterMailModalProps> = ({
           </div>
         </div>
 
-        {/* Filter Tabs */}
-        <div className="px-5 py-2.5 border-b border-slate-800 bg-slate-900/90 flex items-center gap-1.5 flex-wrap">
-          {[
-            { id: 'all' as const, label: `전체 (${requests.length})` },
-            { id: 'pending' as const, label: `승인 대기 (${pendingCount})` },
-            { id: 'approved' as const, label: `허가됨 (${approvedCount})` },
-            { id: 'rejected' as const, label: `비허가됨 (${rejectedCount})` },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setFilter(tab.id)}
-              className={`px-3 py-1 rounded-lg text-xs font-semibold border transition ${
-                filter === tab.id
-                  ? 'bg-amber-600 border-amber-400 text-white'
-                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+        {/* 2 Primary Sections: 가입 신청 (메일함) | 유저 목록 */}
+        <div className="px-5 py-2.5 border-b border-slate-800 bg-slate-900/90 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveSection('pending')}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition ${
+              activeSection === 'pending'
+                ? 'bg-amber-600 border-amber-400 text-white shadow'
+                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Mail className="w-3.5 h-3.5" />
+            가입 신청
+            <span className="px-1.5 py-0.2 rounded-full bg-slate-950/60 text-[10px] font-mono">
+              {pendingRequests.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSection('users')}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition ${
+              activeSection === 'users'
+                ? 'bg-pink-600 border-pink-400 text-white shadow'
+                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            유저
+            <span className="px-1.5 py-0.2 rounded-full bg-slate-950/60 text-[10px] font-mono">
+              {approvedUsers.length}
+            </span>
+          </button>
         </div>
 
-        {/* Feedback / Error */}
+        {/* Feedback / Error Banner */}
         {(feedback || errorMsg) && (
-          <div className="px-5 pt-3">
+          <div className="px-5 pt-3 space-y-1.5">
             {feedback && (
               <div className="px-3.5 py-2 rounded-xl bg-emerald-950/70 border border-emerald-500/60 text-xs text-emerald-200 font-semibold">
                 {feedback}
@@ -362,90 +503,232 @@ export const MasterMailModal: React.FC<MasterMailModalProps> = ({
           </div>
         )}
 
-        {/* Mail List */}
+        {/* Content List */}
         <div className="flex-1 overflow-y-auto p-5 space-y-2.5">
-          {loading && requests.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-400">메일함을 불러오는 중...</div>
-          ) : visibleRequests.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-500 bg-slate-950/60 rounded-xl border border-dashed border-slate-800">
-              표시할 가입 신청 메일이 없습니다.
-            </div>
-          ) : (
-            visibleRequests.map((item) => {
-              const isBusy = busyId === item.id;
-              return (
-                <div
-                  key={item.id}
-                  className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 transition ${
-                    item.status === 'pending'
-                      ? 'bg-slate-950 border-amber-500/40'
-                      : item.status === 'approved'
-                      ? 'bg-slate-950/70 border-emerald-700/40'
-                      : 'bg-slate-950/70 border-rose-700/40'
-                  }`}
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-bold text-white font-mono">
-                        {item.id}
-                      </span>
-                      {item.status === 'pending' && (
+          {activeSection === 'pending' ? (
+            pendingRequests.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-500 bg-slate-950/60 rounded-xl border border-dashed border-slate-800">
+                현재 대기 중인 가입 신청 메일이 없습니다.
+              </div>
+            ) : (
+              pendingRequests.map((item) => {
+                const isBusy = busyId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    className="p-3.5 rounded-xl border bg-slate-950 border-amber-500/40 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-bold text-white font-mono">
+                          {item.id}
+                        </span>
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/50 text-amber-300 text-[10px] font-bold">
                           <Clock className="w-3 h-3" />
                           승인 대기
                         </span>
-                      )}
-                      {item.status === 'approved' && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-[10px] font-bold">
-                          <ShieldCheck className="w-3 h-3" />
-                          허가됨 (로그인 가능)
-                        </span>
-                      )}
-                      {item.status === 'rejected' && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/50 text-rose-300 text-[10px] font-bold">
-                          <XCircle className="w-3 h-3" />
-                          비허가 (로그인 불가)
-                        </span>
-                      )}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        가입 신청 도착: {formatTime(item.createdAt)}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-400">
-                      가입 신청 도착: {formatTime(item.createdAt)}
-                      {item.decidedAt && (
-                        <span className="ml-2 text-slate-500">
-                          · 처리 시각: {formatTime(item.decidedAt)}
-                        </span>
-                      )}
-                    </div>
-                  </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={isBusy || item.status === 'approved'}
-                      onClick={() => void handleDecision(item.id, 'approve')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition ${
-                        item.status === 'approved'
-                          ? 'bg-emerald-950/60 text-emerald-500 border border-emerald-800/60 cursor-default'
-                          : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow'
-                      }`}
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      허가
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy || item.status === 'rejected'}
-                      onClick={() => void handleDecision(item.id, 'reject')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition ${
-                        item.status === 'rejected'
-                          ? 'bg-rose-950/60 text-rose-500 border border-rose-800/60 cursor-default'
-                          : 'bg-rose-600 hover:bg-rose-500 text-white shadow'
-                      }`}
-                    >
-                      <X className="w-3.5 h-3.5" />
-                      비허가
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handlePendingDecision(item.id, 'approve')}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white shadow transition"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        허가
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handlePendingDecision(item.id, 'reject')}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white shadow transition"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        비허가
+                      </button>
+                    </div>
                   </div>
+                );
+              })
+            )
+          ) : approvedUsers.length === 0 ? (
+            <div className="py-12 text-center text-xs text-slate-500 bg-slate-950/60 rounded-xl border border-dashed border-slate-800">
+              아직 허가된 유저가 없습니다. 가입 신청 탭에서 유저를 허가하면 이곳으로 이동합니다.
+            </div>
+          ) : (
+            approvedUsers.map((item) => {
+              const isExpanded = expandedUserId === item.id;
+              const isUnlocked = unlockedUserId === item.id;
+              const isBusy = busyId === item.id;
+
+              return (
+                <div
+                  key={item.id}
+                  className={`rounded-xl border transition overflow-hidden ${
+                    isExpanded
+                      ? 'bg-slate-950 border-pink-500/60 shadow-lg'
+                      : 'bg-slate-950/80 border-slate-800 hover:border-slate-600'
+                  }`}
+                >
+                  {/* Collapsed Header Row (Click to toggle popup!) */}
+                  <button
+                    type="button"
+                    onClick={() => toggleUserPopup(item.id)}
+                    className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-bold text-white font-mono">
+                          {item.id}
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                          <ShieldCheck className="w-3 h-3" />
+                          허가된 유저
+                        </span>
+                        <span className="text-[11px] font-mono text-amber-300 font-bold">
+                          {item.onlineWins ?? 0}승
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        승인: {formatTime(item.decidedAt ?? item.createdAt)} · 클릭하여 관리 팝업 열기
+                      </div>
+                    </div>
+
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-semibold text-slate-300 shrink-0">
+                      <UserCog className="w-3.5 h-3.5 text-pink-400" />
+                      {isExpanded ? '접기' : '관리'}
+                      {isExpanded ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </span>
+                  </button>
+
+                  {/* Collapsible Popup Panel (Hidden until clicked!) */}
+                  {isExpanded && (
+                    <div className="px-4 pb-4 pt-3 border-t border-slate-800/90 bg-slate-900/70 space-y-3">
+                      {!isUnlocked ? (
+                        /* Step 1: Master Security Code Gate */
+                        <div className="space-y-2.5">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
+                            <Lock className="w-3.5 h-3.5" />
+                            보안 코드 인증 (비허가 · ID/비밀번호 변경)
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="password"
+                              value={codeDraft}
+                              onChange={(e) => setCodeDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void handleVerifyCode(item.id);
+                                }
+                              }}
+                              placeholder="마스터 보안 코드 입력..."
+                              className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-pink-500"
+                            />
+                            <button
+                              type="button"
+                              disabled={codeChecking}
+                              onClick={() => void handleVerifyCode(item.id)}
+                              className="px-4 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 disabled:opacity-50 text-white text-xs font-bold shadow transition"
+                            >
+                              {codeChecking ? '확인 중...' : '보안 코드 확인'}
+                            </button>
+                          </div>
+                          {codeError && (
+                            <div className="text-[11px] font-semibold text-rose-300">
+                              {codeError}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        /* Step 2: Unlocked User Controls (ID Change + Password Change + Revoke/Delete) */
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-bold text-emerald-300 flex items-center gap-1">
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              보안 코드 인증 완료 — [{item.id}] 계정 관리
+                            </span>
+                          </div>
+
+                          {/* Change ID */}
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-semibold text-slate-300 block">
+                              아이디(닉네임) 변경
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={newIdDraft}
+                                maxLength={20}
+                                onChange={(e) => setNewIdDraft(e.target.value)}
+                                placeholder="새 ID (2~20자)"
+                                className="flex-1 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-sky-500"
+                              />
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleChangeUserId(item.id)}
+                                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-bold transition shrink-0"
+                              >
+                                ID 변경
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Change Password */}
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-semibold text-slate-300 block">
+                              비밀번호 변경
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="password"
+                                value={newPasswordDraft}
+                                maxLength={64}
+                                onChange={(e) => setNewPasswordDraft(e.target.value)}
+                                placeholder="새 비밀번호 (4자 이상)"
+                                className="flex-1 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-indigo-500"
+                              />
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleChangeUserPassword(item.id)}
+                                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold transition shrink-0"
+                              >
+                                비밀번호 변경
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Revoke / Delete User */}
+                          <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-slate-400">
+                              비허가 시 유저가 목록에서 삭제되고 즉시 로그인할 수 없게 됩니다.
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleRevokeApprovedUser(item.id)}
+                              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1 transition shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              비허가
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })

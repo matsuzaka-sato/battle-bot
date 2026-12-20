@@ -1584,6 +1584,7 @@ AUTH_DB_PATH = Path(os.environ.get("AUTH_DB_PATH", str(SERVER_DIR / "data" / "au
 AUTH_DB_LOCK = threading.Lock()
 MASTER_ACCOUNT_ID = "SATO"
 MASTER_ACCOUNT_PW = "baghasatang@"
+MASTER_SECURITY_CODE = "elaina1017"
 
 
 def _hash_password(password: str, salt_hex: Optional[str] = None) -> Tuple[str, str]:
@@ -1927,30 +1928,59 @@ async def auth_admin_mail(authorization: Optional[str] = Header(default=None)):
     with AUTH_DB_LOCK:
         conn = _open_auth_db()
         try:
-            rows = conn.execute(
+            pending_rows = conn.execute(
                 """
-                SELECT user_id, status, created_at, decided_at, decided_by
+                SELECT user_id, status, created_at, decided_at, decided_by, online_wins
                 FROM users
-                WHERE role != 'master'
-                ORDER BY
-                    CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
-                    created_at DESC
+                WHERE role != 'master' AND status = 'pending'
+                ORDER BY created_at DESC
                 """
             ).fetchall()
-            items = [
-                {
+            approved_rows = conn.execute(
+                """
+                SELECT user_id, status, created_at, decided_at, decided_by, online_wins
+                FROM users
+                WHERE role != 'master' AND status = 'approved'
+                ORDER BY online_wins DESC, created_at DESC
+                """
+            ).fetchall()
+
+            def fmt_row(r: sqlite3.Row) -> Dict[str, Any]:
+                return {
                     "id": r["user_id"],
                     "status": r["status"],
+                    "onlineWins": int(r["online_wins"] or 0),
                     "createdAt": int(r["created_at"] * 1000),
                     "decidedAt": int(r["decided_at"] * 1000) if r["decided_at"] else None,
                     "decidedBy": r["decided_by"],
                 }
-                for r in rows
-            ]
-            pending_count = sum(1 for item in items if item["status"] == "pending")
-            return {"ok": True, "pendingCount": pending_count, "requests": items}
+
+            pending_items = [fmt_row(r) for r in pending_rows]
+            approved_items = [fmt_row(r) for r in approved_rows]
+            return {
+                "ok": True,
+                "pendingCount": len(pending_items),
+                "pendingRequests": pending_items,
+                "approvedUsers": approved_items,
+                "requests": pending_items + approved_items,
+            }
         finally:
             conn.close()
+
+
+@app.post("/api/auth/admin/verify-code")
+async def auth_admin_verify_code(
+    payload: Dict[str, Any] = Body(...),
+    authorization: Optional[str] = Header(default=None),
+):
+    token = _extract_bearer_token(authorization)
+    user = _get_session_user(token)
+    if not user or user["role"] != "master":
+        raise HTTPException(status_code=403, detail="마스터 계정만 접근할 수 있습니다.")
+    code = str(payload.get("securityCode") or "").strip()
+    if not hmac.compare_digest(code, MASTER_SECURITY_CODE):
+        raise HTTPException(status_code=403, detail="보안 코드가 올바르지 않습니다.")
+    return {"ok": True}
 
 
 @app.post("/api/auth/admin/decision")
@@ -1965,48 +1995,156 @@ async def auth_admin_decision(
 
     target_id = str(payload.get("userId") or "").strip()
     decision = str(payload.get("decision") or "").strip().lower()
+    security_code = str(payload.get("securityCode") or "").strip()
     if not target_id or decision not in ("approve", "reject"):
         raise HTTPException(status_code=400, detail="올바른 대상 ID와 처리 결과(approve/reject)를 지정해 주세요.")
     if target_id.lower() == MASTER_ACCOUNT_ID.lower():
         raise HTTPException(status_code=400, detail="마스터 계정 상태는 변경할 수 없습니다.")
 
-    new_status = "approved" if decision == "approve" else "rejected"
     now = time.time()
 
     with AUTH_DB_LOCK:
         conn = _open_auth_db()
         try:
             existing = conn.execute(
-                "SELECT user_id FROM users WHERE user_id = ? COLLATE NOCASE",
+                "SELECT user_id, status FROM users WHERE user_id = ? COLLATE NOCASE",
                 (target_id,),
             ).fetchone()
             if existing is None:
-                raise HTTPException(status_code=404, detail="해당 가입 신청 계정을 찾을 수 없습니다.")
+                raise HTTPException(status_code=404, detail="해당 계정을 찾을 수 없습니다.")
 
             actual_id = existing["user_id"]
-            conn.execute(
-                """
-                UPDATE users
-                SET status = ?, decided_at = ?, decided_by = ?
-                WHERE user_id = ? COLLATE NOCASE
-                """,
-                (new_status, now, user["id"], actual_id),
-            )
-            if new_status == "rejected":
-                # Immediately kick out any active session for rejected accounts
-                conn.execute("DELETE FROM sessions WHERE user_id = ? COLLATE NOCASE", (actual_id,))
+            current_status = existing["status"]
+
+            if decision == "approve":
+                conn.execute(
+                    """
+                    UPDATE users
+                    SET status = 'approved', decided_at = ?, decided_by = ?
+                    WHERE user_id = ? COLLATE NOCASE
+                    """,
+                    (now, user["id"], actual_id),
+                )
+                pending_count = _count_pending_requests(conn)
+                conn.commit()
+                return {
+                    "ok": True,
+                    "userId": actual_id,
+                    "status": "approved",
+                    "deleted": False,
+                    "pendingCount": pending_count,
+                    "message": f"[{actual_id}] 계정이 허가되어 유저 목록으로 이동했습니다.",
+                }
+
+            # decision == "reject"
+            # If already an approved user, require Master security code!
+            if current_status == "approved":
+                if not hmac.compare_digest(security_code, MASTER_SECURITY_CODE):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="이미 허가된 유저를 비허가하려면 올바른 보안 코드를 입력해야 합니다.",
+                    )
+
+            # Remove rejected account & revoke all sessions so it disappears cleanly and cannot log in
+            conn.execute("DELETE FROM sessions WHERE user_id = ? COLLATE NOCASE", (actual_id,))
+            conn.execute("DELETE FROM users WHERE user_id = ? COLLATE NOCASE", (actual_id,))
             pending_count = _count_pending_requests(conn)
             conn.commit()
             return {
                 "ok": True,
                 "userId": actual_id,
-                "status": new_status,
+                "status": "rejected",
+                "deleted": True,
                 "pendingCount": pending_count,
-                "message": (
-                    f"[{actual_id}] 계정이 허가되었습니다. 이제 로그인할 수 있습니다."
-                    if new_status == "approved"
-                    else f"[{actual_id}] 계정이 비허가 처리되었습니다. 로그인할 수 없습니다."
-                ),
+                "message": f"[{actual_id}] 계정이 비허가 처리되어 목록에서 삭제되었습니다.",
+            }
+        finally:
+            conn.close()
+
+
+@app.post("/api/auth/admin/update-user")
+async def auth_admin_update_user(
+    payload: Dict[str, Any] = Body(...),
+    authorization: Optional[str] = Header(default=None),
+):
+    token = _extract_bearer_token(authorization)
+    user = _get_session_user(token)
+    if not user or user["role"] != "master":
+        raise HTTPException(status_code=403, detail="마스터 계정만 변경할 수 있습니다.")
+
+    security_code = str(payload.get("securityCode") or "").strip()
+    if not hmac.compare_digest(security_code, MASTER_SECURITY_CODE):
+        raise HTTPException(status_code=403, detail="보안 코드가 올바르지 않습니다.")
+
+    target_id = str(payload.get("userId") or "").strip()
+    new_user_id = str(payload.get("newUserId") or "").strip()
+    new_password = str(payload.get("newPassword") or "")
+
+    if not target_id:
+        raise HTTPException(status_code=400, detail="대상 유저 ID가 필요합니다.")
+    if target_id.lower() == MASTER_ACCOUNT_ID.lower():
+        raise HTTPException(status_code=400, detail="마스터 계정은 여기서 변경할 수 없습니다.")
+    if not new_user_id and not new_password:
+        raise HTTPException(status_code=400, detail="변경할 새 ID 또는 새 비밀번호를 입력해 주세요.")
+
+    if new_user_id:
+        if len(new_user_id) < 2 or len(new_user_id) > 20:
+            raise HTTPException(status_code=400, detail="새 ID는 2~20자로 입력해 주세요.")
+        if re.search(r"\s", new_user_id):
+            raise HTTPException(status_code=400, detail="새 ID에는 공백을 포함할 수 없습니다.")
+
+    if new_password:
+        if len(new_password) < 4 or len(new_password) > 64:
+            raise HTTPException(status_code=400, detail="새 비밀번호는 4자 이상 입력해 주세요.")
+
+    with AUTH_DB_LOCK:
+        conn = _open_auth_db()
+        try:
+            existing = conn.execute(
+                "SELECT user_id, status FROM users WHERE user_id = ? COLLATE NOCASE",
+                (target_id,),
+            ).fetchone()
+            if existing is None or existing["status"] != "approved":
+                raise HTTPException(status_code=404, detail="승인된 유저를 찾을 수 없습니다.")
+
+            actual_id = existing["user_id"]
+            final_id = actual_id
+            changes: List[str] = []
+
+            if new_user_id and new_user_id != actual_id:
+                dup = conn.execute(
+                    "SELECT user_id FROM users WHERE user_id = ? COLLATE NOCASE",
+                    (new_user_id,),
+                ).fetchone()
+                if dup is not None and dup["user_id"].lower() != actual_id.lower():
+                    raise HTTPException(status_code=409, detail="이미 사용 중인 ID입니다.")
+                conn.execute(
+                    "UPDATE users SET user_id = ? WHERE user_id = ? COLLATE NOCASE",
+                    (new_user_id, actual_id),
+                )
+                conn.execute(
+                    "UPDATE sessions SET user_id = ? WHERE user_id = ? COLLATE NOCASE",
+                    (new_user_id, actual_id),
+                )
+                final_id = new_user_id
+                changes.append(f"ID 변경 ({actual_id} → {new_user_id})")
+
+            if new_password:
+                salt_hex, hash_hex = _hash_password(new_password)
+                conn.execute(
+                    "UPDATE users SET password_salt = ?, password_hash = ? WHERE user_id = ? COLLATE NOCASE",
+                    (salt_hex, hash_hex, final_id),
+                )
+                # Invalidate old sessions when password changes
+                conn.execute("DELETE FROM sessions WHERE user_id = ? COLLATE NOCASE", (final_id,))
+                changes.append("비밀번호 변경")
+
+            conn.commit()
+            return {
+                "ok": True,
+                "oldUserId": actual_id,
+                "newUserId": final_id,
+                "message": f"[{final_id}] 계정 정보가 변경되었습니다: {', '.join(changes)}",
             }
         finally:
             conn.close()

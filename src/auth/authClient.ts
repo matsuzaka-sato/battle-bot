@@ -13,6 +13,7 @@ export interface AuthUser {
 export interface MasterMailItem {
   id: string;
   status: AccountStatus;
+  onlineWins?: number;
   createdAt: number;
   decidedAt: number | null;
   decidedBy: string | null;
@@ -130,9 +131,12 @@ export async function logoutAccount(token: string | null): Promise<void> {
   }
 }
 
-export async function fetchMasterMail(
-  token: string
-): Promise<{ pendingCount: number; requests: MasterMailItem[] }> {
+export async function fetchMasterMail(token: string): Promise<{
+  pendingCount: number;
+  pendingRequests: MasterMailItem[];
+  approvedUsers: MasterMailItem[];
+  requests: MasterMailItem[];
+}> {
   const res = await fetch(`${LOCAL_VISION_SERVER_URL}/api/auth/admin/mail`, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -141,26 +145,61 @@ export async function fetchMasterMail(
   }
   const data = (await res.json()) as {
     pendingCount?: number;
+    pendingRequests?: MasterMailItem[];
+    approvedUsers?: MasterMailItem[];
     requests?: MasterMailItem[];
   };
+  const pendingRequests = Array.isArray(data.pendingRequests) ? data.pendingRequests : [];
+  const approvedUsers = Array.isArray(data.approvedUsers) ? data.approvedUsers : [];
   return {
-    pendingCount: Number(data.pendingCount || 0),
-    requests: Array.isArray(data.requests) ? data.requests : [],
+    pendingCount: Number(data.pendingCount ?? pendingRequests.length),
+    pendingRequests,
+    approvedUsers,
+    requests: Array.isArray(data.requests) ? data.requests : [...pendingRequests, ...approvedUsers],
   };
+}
+
+export async function verifyMasterSecurityCode(
+  token: string,
+  securityCode: string
+): Promise<boolean> {
+  const res = await fetch(`${LOCAL_VISION_SERVER_URL}/api/auth/admin/verify-code`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ securityCode: securityCode.trim() }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseJsonError(res, '보안 코드가 올바르지 않습니다.'));
+  }
+  return true;
 }
 
 export async function decideSignupRequest(
   token: string,
   userId: string,
-  decision: 'approve' | 'reject'
-): Promise<{ userId: string; status: AccountStatus; pendingCount: number; message: string }> {
+  decision: 'approve' | 'reject',
+  securityCode?: string
+): Promise<{
+  userId: string;
+  status: AccountStatus;
+  deleted?: boolean;
+  pendingCount: number;
+  message: string;
+}> {
   const res = await fetch(`${LOCAL_VISION_SERVER_URL}/api/auth/admin/decision`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ userId, decision }),
+    body: JSON.stringify({
+      userId,
+      decision,
+      securityCode: securityCode ? securityCode.trim() : undefined,
+    }),
   });
   if (!res.ok) {
     throw new Error(await parseJsonError(res, `승인 처리 실패 (${res.status})`));
@@ -168,7 +207,36 @@ export async function decideSignupRequest(
   return (await res.json()) as {
     userId: string;
     status: AccountStatus;
+    deleted?: boolean;
     pendingCount: number;
     message: string;
   };
+}
+
+export async function updateApprovedUser(
+  token: string,
+  params: {
+    userId: string;
+    securityCode: string;
+    newUserId?: string;
+    newPassword?: string;
+  }
+): Promise<{ oldUserId: string; newUserId: string; message: string }> {
+  const res = await fetch(`${LOCAL_VISION_SERVER_URL}/api/auth/admin/update-user`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      userId: params.userId,
+      securityCode: params.securityCode.trim(),
+      newUserId: params.newUserId?.trim() || '',
+      newPassword: params.newPassword || '',
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseJsonError(res, `유저 정보 변경 실패 (${res.status})`));
+  }
+  return (await res.json()) as { oldUserId: string; newUserId: string; message: string };
 }
