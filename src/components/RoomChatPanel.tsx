@@ -19,12 +19,14 @@ export const RoomChatPanel: React.FC<RoomChatPanelProps> = ({
   const [draft, setDraft] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
 
+  const lastMsgId = messages.length > 0 ? messages[messages.length - 1].id : '';
   useEffect(() => {
     const el = listRef.current;
-    if (el) {
+    if (!el) return;
+    requestAnimationFrame(() => {
       el.scrollTop = el.scrollHeight;
-    }
-  }, [messages.length]);
+    });
+  }, [messages.length, lastMsgId]);
 
   const submit = () => {
     const text = draft.trim();

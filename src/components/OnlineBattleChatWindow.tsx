@@ -25,24 +25,31 @@ export const OnlineBattleChatWindow: React.FC<OnlineBattleChatWindowProps> = ({
   const prevLenRef = useRef(messages.length);
 
   // Auto-scroll when open, or count unread messages when minimized
+  const lastMsgId = messages.length > 0 ? messages[messages.length - 1].id : '';
   useEffect(() => {
     const added = messages.length - prevLenRef.current;
     prevLenRef.current = messages.length;
-    if (added > 0) {
-      if (open) {
-        const el = listRef.current;
-        if (el) el.scrollTop = el.scrollHeight;
-      } else {
-        setUnreadCount((c) => c + added);
+    if (open) {
+      const el = listRef.current;
+      if (el) {
+        requestAnimationFrame(() => {
+          el.scrollTop = el.scrollHeight;
+        });
       }
+    } else if (added > 0) {
+      setUnreadCount((c) => c + added);
     }
-  }, [messages.length, open]);
+  }, [messages.length, lastMsgId, open]);
 
   useEffect(() => {
     if (open) {
       setUnreadCount(0);
       const el = listRef.current;
-      if (el) el.scrollTop = el.scrollHeight;
+      if (el) {
+        requestAnimationFrame(() => {
+          el.scrollTop = el.scrollHeight;
+        });
+      }
     }
   }, [open, expanded]);
 

@@ -125,10 +125,14 @@ export const GlobalLobbyChatPanel: React.FC<GlobalLobbyChatPanelProps> = ({ nick
     };
   }, []);
 
+  const lastMsgId = messages.length > 0 ? messages[messages.length - 1].id : '';
   useEffect(() => {
     const el = listRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages.length]);
+    if (!el) return;
+    requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight;
+    });
+  }, [messages.length, lastMsgId]);
 
   const sendMessage = (text: string) => {
     const clean = text.trim();
