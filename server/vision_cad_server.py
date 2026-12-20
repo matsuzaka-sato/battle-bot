@@ -12,6 +12,7 @@ BattleBot Pure 2-Pass Large Vision AI Parametric CAD Blueprint Server
             - + 20 industrial CAD primitives & arbitrary multi-DOF kinematic joint trees (weaponJoints[])!
 """
 
+import asyncio
 import base64
 import io
 import json
@@ -19,6 +20,7 @@ import math
 import os
 import random
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -634,23 +636,37 @@ STRICT QUALITY RULES:
 RETURN THE COMPLETE, IMPROVED STRICT JSON OBJECT ONLY (same exact schema as Pass 2, no markdown fences)."""
 
 
-@app.post("/api/blueprint-from-photo")
-async def blueprint_from_photo(
-    image: UploadFile = File(...),
-    hint_text: str = Form(default=""),
-):
-    provider, model, api_key = read_env_config()
-    if not provider or not model or not api_key:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                f"대형 비전 AI API 키가 설정되지 않았습니다. "
-                f"프로젝트 폴더의 `.env` 파일({ENV_PATH})에 GEMINI_API_KEY (또는 OPENAI_API_KEY / OPENROUTER_API_KEY)를 입력 후 저장해 주세요."
-            ),
-        )
+# =============================================================================
+# NON-BLOCKING ASYNC BLUEPRINT JOB QUEUE (100% Immune to Render Proxy 502 Timeouts!)
+# =============================================================================
+BLUEPRINT_JOBS: Dict[str, Dict[str, Any]] = {}
+BLUEPRINT_JOBS_LOCK = threading.Lock()
+
+
+def _prune_old_blueprint_jobs() -> None:
+    now = time.time()
+    with BLUEPRINT_JOBS_LOCK:
+        stale = [jid for jid, info in BLUEPRINT_JOBS.items() if now - info.get("createdAt", now) > 600]
+        for jid in stale:
+            BLUEPRINT_JOBS.pop(jid, None)
+
+
+def _run_blueprint_pipeline(
+    raw_bytes: bytes,
+    hint_text: str,
+    provider: str,
+    model: str,
+    api_key: str,
+    job_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    def set_stage(stage_text: str) -> None:
+        if job_id:
+            with BLUEPRINT_JOBS_LOCK:
+                if job_id in BLUEPRINT_JOBS:
+                    BLUEPRINT_JOBS[job_id]["stage"] = stage_text
 
     t0 = time.time()
-    raw_bytes = await image.read()
+    set_stage("사진을 정밀 분석용 포맷으로 준비 중...")
     try:
         mime_type, image_b64 = prepare_image_b64(raw_bytes)
     except Exception as exc:
@@ -659,6 +675,7 @@ async def blueprint_from_photo(
     user_note = f"\n\nUser instruction / note: {hint_text.strip()}" if hint_text.strip() else ""
 
     # PASS 1 (UNIFIED CoT + 40+ PART CAD BLUEPRINT IN ONE FAST CALL -> 2x faster & HALF API quota!)
+    set_stage("AI가 사진을 분석하고 40+ 파츠 3D CAD 설계도를 작성하는 중...")
     print(f"[PureCAD] Unified Pass ({provider}:{model}) inspecting photo & building 40+ part CAD...", flush=True)
     raw_blueprint, used_model = call_large_vision_ai(
         provider=provider,
@@ -682,13 +699,13 @@ async def blueprint_from_photo(
         pass1_report = "\n".join(str(x) for x in cl) if isinstance(cl, list) else str(blueprint_json.get("notes") or "")
 
     # CONDITIONAL PASS 2 (AI Self-Audit & Photo-Faithful Repair):
-    # Only runs if we still have plenty of time budget (<38s) AND the blueprint genuinely needs repair/detail!
     audit_p1 = audit_blueprint_json_python(blueprint_json)
     t_after_p1 = time.time() - t0
     print(f"[PureCAD] Pass 1 done in {t_after_p1:.2f}s ({used_model}) | audit: {audit_p1['summary']}", flush=True)
 
     if not audit_p1["ok"] and t_after_p1 < 42.0:
         try:
+            set_stage("AI가 허공 부유 파츠·무기 리치·파츠 수를 최종 검수하는 중...")
             print(f"[PureCAD] Running AI Self-Refinement ({len(audit_p1['issues'])} issues)...", flush=True)
             issues_text = "\n".join(f"- {iss}" for iss in audit_p1["issues"])
             refine_prompt = (
@@ -735,6 +752,103 @@ async def blueprint_from_photo(
         "pass1Report": pass1_report,
         "blueprintJson": blueprint_json,
     }
+
+
+@app.post("/api/blueprint-jobs")
+async def create_blueprint_job(
+    image: UploadFile = File(...),
+    hint_text: str = Form(default=""),
+):
+    """Starts non-blocking background AI CAD generation and returns jobId immediately (<100ms) -> ZERO Render 502 timeouts!"""
+    provider, model, api_key = read_env_config()
+    if not provider or not model or not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"대형 비전 AI API 키가 설정되지 않았습니다. "
+                f"프로젝트 폴더의 `.env` 파일({ENV_PATH})에 GEMINI_API_KEY (또는 OPENAI_API_KEY / OPENROUTER_API_KEY)를 입력 후 저장해 주세요."
+            ),
+        )
+
+    _prune_old_blueprint_jobs()
+    raw_bytes = await image.read()
+    job_id = uuid.uuid4().hex[:12]
+
+    with BLUEPRINT_JOBS_LOCK:
+        BLUEPRINT_JOBS[job_id] = {
+            "jobId": job_id,
+            "status": "running",
+            "stage": "사진을 AI 설계 서버에 전달했습니다...",
+            "createdAt": time.time(),
+            "result": None,
+            "error": None,
+            "statusCode": 200,
+        }
+
+    def worker() -> None:
+        try:
+            res = _run_blueprint_pipeline(raw_bytes, hint_text, provider, model, api_key, job_id=job_id)
+            with BLUEPRINT_JOBS_LOCK:
+                if job_id in BLUEPRINT_JOBS:
+                    BLUEPRINT_JOBS[job_id]["status"] = "done"
+                    BLUEPRINT_JOBS[job_id]["stage"] = "3D CAD 설계 완료!"
+                    BLUEPRINT_JOBS[job_id]["result"] = res
+        except HTTPException as exc:
+            with BLUEPRINT_JOBS_LOCK:
+                if job_id in BLUEPRINT_JOBS:
+                    BLUEPRINT_JOBS[job_id]["status"] = "error"
+                    BLUEPRINT_JOBS[job_id]["statusCode"] = exc.status_code
+                    BLUEPRINT_JOBS[job_id]["error"] = str(exc.detail)
+        except Exception as exc:
+            with BLUEPRINT_JOBS_LOCK:
+                if job_id in BLUEPRINT_JOBS:
+                    BLUEPRINT_JOBS[job_id]["status"] = "error"
+                    BLUEPRINT_JOBS[job_id]["statusCode"] = 500
+                    BLUEPRINT_JOBS[job_id]["error"] = f"AI 도면 생성 중 오류: {exc}"
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {
+        "ok": True,
+        "jobId": job_id,
+        "status": "running",
+        "stage": "사진을 AI 설계 서버에 전달했습니다...",
+    }
+
+
+@app.get("/api/blueprint-jobs/{job_id}")
+def get_blueprint_job(job_id: str):
+    with BLUEPRINT_JOBS_LOCK:
+        job = BLUEPRINT_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="설계 작업을 찾을 수 없습니다. 다시 시도해 주세요.")
+        return {
+            "jobId": job["jobId"],
+            "status": job["status"],
+            "stage": job["stage"],
+            "result": job["result"],
+            "error": job["error"],
+            "statusCode": job["statusCode"],
+        }
+
+
+@app.post("/api/blueprint-from-photo")
+async def blueprint_from_photo(
+    image: UploadFile = File(...),
+    hint_text: str = Form(default=""),
+):
+    provider, model, api_key = read_env_config()
+    if not provider or not model or not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"대형 비전 AI API 키가 설정되지 않았습니다. "
+                f"프로젝트 폴더의 `.env` 파일({ENV_PATH})에 GEMINI_API_KEY (또는 OPENAI_API_KEY / OPENROUTER_API_KEY)를 입력 후 저장해 주세요."
+            ),
+        )
+
+    raw_bytes = await image.read()
+    # Run in worker thread so Uvicorn event loop (/health & WebSockets) NEVER blocks!
+    return await asyncio.to_thread(_run_blueprint_pipeline, raw_bytes, hint_text, provider, model, api_key)
 
 
 # =============================================================================
