@@ -71,6 +71,8 @@ import {
 } from './cad/garageStorage';
 import { RoomChatPanel } from './components/RoomChatPanel';
 import { OnlineBattleChatWindow } from './components/OnlineBattleChatWindow';
+import { GlobalLobbyChatPanel } from './components/GlobalLobbyChatPanel';
+import { evaluateWeaponEngineeringSafety } from './cad/weaponSafetyAudit';
 import { BlueprintDiagram2D } from './components/BlueprintDiagram2D';
 import { CADForgePreview3D, ForgeStep } from './components/CADForgePreview3D';
 import {
@@ -1678,37 +1680,125 @@ export function App() {
                 </div>
               )}
 
-              {/* Top-Right Step 3 Automated Ground & Alignment Verification Card */}
+              {/* Top-Right Automated Ground, Alignment & Step 4 Weapon Safety Verification Cards */}
               {alignmentReport && forgeStep !== 1 && (
-                <div className="absolute top-3 right-3 bg-slate-950/90 border border-emerald-700/60 rounded-xl p-2.5 shadow-2xl backdrop-blur w-56 text-[11px] font-mono space-y-1">
-                  <div className="font-sans font-bold text-xs text-emerald-400 flex items-center justify-between border-b border-slate-800 pb-1">
-                    <span>수평 · 접지 상태</span>
-                    <span className="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 text-[10px]">
-                      {alignmentReport.wheelsGroundedPass ? '정상' : '점검'}
-                    </span>
+                <div className="absolute top-3 right-3 flex flex-col gap-2 w-64">
+                  <div className="bg-slate-950/90 border border-emerald-700/60 rounded-xl p-2.5 shadow-2xl backdrop-blur text-[11px] font-mono space-y-1">
+                    <div className="font-sans font-bold text-xs text-emerald-400 flex items-center justify-between border-b border-slate-800 pb-1">
+                      <span>수평 · 접지 상태</span>
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 text-[10px]">
+                        {alignmentReport.wheelsGroundedPass ? '정상' : '점검'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">바퀴 접지 오차:</span>
+                      <span className="text-emerald-300">
+                        {alignmentReport.maxWheelGroundErrorM.toFixed(4)} m
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">차체 지상고:</span>
+                      <span className="text-sky-300">
+                        {(alignmentReport.chassisClearanceM * 100).toFixed(1)} cm
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">수평 기울기:</span>
+                      <span className="text-emerald-300">{alignmentReport.tiltDeg.toFixed(1)}°</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">총 부품 수:</span>
+                      <span className="text-amber-300 font-bold">
+                        {alignmentReport.totalShapeCount} 개
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">바퀴 접지 오차:</span>
-                    <span className="text-emerald-300">
-                      {alignmentReport.maxWheelGroundErrorM.toFixed(4)} m
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">차체 지상고:</span>
-                    <span className="text-sky-300">
-                      {(alignmentReport.chassisClearanceM * 100).toFixed(1)} cm
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">수평 기울기:</span>
-                    <span className="text-emerald-300">{alignmentReport.tiltDeg.toFixed(1)}°</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">총 부품 수:</span>
-                    <span className="text-amber-300 font-bold">
-                      {alignmentReport.totalShapeCount} 개
-                    </span>
-                  </div>
+
+                  {/* Step 4 Live Weapon Overlap, Center-of-Mass Stability & Reach Verification */}
+                  {forgeStep === 4 && blueprint && (() => {
+                    const safety = evaluateWeaponEngineeringSafety(blueprint);
+                    return (
+                      <div
+                        className={`bg-slate-950/92 rounded-xl p-2.5 shadow-2xl backdrop-blur text-[11px] space-y-2 border ${
+                          safety.allPassed ? 'border-sky-500/60' : 'border-amber-500/70'
+                        }`}
+                      >
+                        <div className="font-bold text-xs text-sky-300 flex items-center justify-between border-b border-slate-800 pb-1">
+                          <span>4단계 무기 안전 점검</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                              safety.allPassed
+                                ? 'bg-emerald-950 text-emerald-300'
+                                : 'bg-amber-950 text-amber-300'
+                            }`}
+                          >
+                            {safety.allPassed ? '전체 통과' : '주의 항목'}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-400 font-semibold">차체 겹침(간섭)</span>
+                            <span
+                              className={`text-[10px] font-bold font-mono ${
+                                safety.chassisClearanceOk ? 'text-emerald-300' : 'text-rose-400'
+                              }`}
+                            >
+                              {safety.isRingException
+                                ? '링 구조 허용'
+                                : safety.chassisClearanceOk
+                                ? `여유 +${safety.clearanceM.toFixed(2)}m`
+                                : `겹침 ${Math.abs(safety.clearanceM).toFixed(2)}m`}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-slate-300 leading-snug">
+                            {safety.overlapLabel}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1 border-t border-slate-800/80 pt-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-400 font-semibold">작동 시 무게중심(CoM)</span>
+                            <span
+                              className={`text-[10px] font-bold font-mono ${
+                                safety.comStabilityOk ? 'text-emerald-300' : 'text-amber-300'
+                              }`}
+                            >
+                              이동 {safety.comShiftM.toFixed(2)}m · {safety.comSupportPct}%
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full transition-all ${
+                                safety.comStabilityOk ? 'bg-emerald-400' : 'bg-amber-400'
+                              }`}
+                              style={{ width: `${Math.min(100, safety.comSupportPct)}%` }}
+                            />
+                          </div>
+                          <div className="text-[10px] text-slate-300 leading-snug">
+                            {safety.comLabel}
+                          </div>
+                        </div>
+
+                        <div className="space-y-0.5 border-t border-slate-800/80 pt-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-400 font-semibold">상대 타격 리치</span>
+                            <span
+                              className={`text-[10px] font-bold font-mono ${
+                                safety.reachOk ? 'text-emerald-300' : 'text-amber-300'
+                              }`}
+                            >
+                              {safety.forwardReachM >= 0 ? '+' : ''}
+                              {safety.forwardReachM.toFixed(2)}m
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-slate-300 leading-snug">
+                            {safety.reachLabel}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
@@ -2661,6 +2751,9 @@ export function App() {
                     </div>
                   </div>
                 </div>
+
+                {/* Dedicated Global Online Lobby Chat (works immediately WITHOUT creating/joining a room!) */}
+                <GlobalLobbyChatPanel nickname={pvpNickname} />
               </div>
             </div>
           )}

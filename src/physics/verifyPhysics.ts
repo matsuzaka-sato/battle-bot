@@ -25,6 +25,7 @@ import {
 import { synthesizeScratchRobotFromImageData } from '../cad/photoScratchSynthesizer';
 import { decomposePhotoToFreeformAssembly } from '../cad/freeformPhotoDecomposer';
 import { auditFreeformAssembly, parseVisionCADJson } from '../cad/visionAiAnalyzer';
+import { evaluateWeaponEngineeringSafety } from '../cad/weaponSafetyAudit';
 import {
   evaluateCombatImpactDamage,
   evaluateImmobilizationState,
@@ -1783,6 +1784,67 @@ console.log('=== BattleBot 3D Physics Engine Automated Verification ===\n');
     wpnSweptFrontZ < chassisFrontZ - 0.28 && arenaAud.playerWeaponJoint.maxMotorTorque >= 500,
     `Spawned AI custom horizontal spinner physically sweeps past chassis nose (wpnSweptFrontZ=${wpnSweptFrontZ.toFixed(2)}m vs hullFrontZ=${chassisFrontZ.toFixed(2)}m, torque=${arenaAud.playerWeaponJoint.maxMotorTorque} N*m)`
   );
+
+  // Test 16: Weapon Engineering Safety Audit (No Chassis Overlap on Front Spinners, VORTEX RING Exception, CoM Stability!)
+  console.log('\nTest 16: Weapon Overlap & Center-of-Mass Stability Audit (OBSIDIAN REAPER vs VORTEX RING vs Custom AI)');
+  const reaperProps = getChassisProportions('low-stealth');
+  const reaperBpBase: Omit<RobotCADBlueprint, 'partsList'> = {
+    ...bpScratchBase,
+    id: 'obsidian-reaper-audit',
+    name: 'OBSIDIAN REAPER',
+    chassisStyle: 'low-stealth',
+    weaponType: 'horizontal-spinner',
+    chassisWidth: reaperProps.chassisWidth,
+    chassisHeight: reaperProps.chassisHeight,
+    chassisLength: reaperProps.chassisLength,
+    wheelRadius: reaperProps.wheelRadius,
+    wheelWidth: reaperProps.wheelWidth,
+    wheelTrackOffset: reaperProps.wheelTrackOffset,
+    wheelBaseRatio: reaperProps.wheelBaseRatio,
+  };
+  const reaperSafety = evaluateWeaponEngineeringSafety({
+    ...reaperBpBase,
+    partsList: buildDetailedPartsList(reaperBpBase),
+  });
+  assert(
+    reaperSafety.allPassed &&
+      reaperSafety.chassisClearanceOk &&
+      !reaperSafety.isRingException &&
+      reaperSafety.clearanceM >= 0.03 &&
+      reaperSafety.comStabilityOk,
+    `OBSIDIAN REAPER passes non-overlap & CoM audit (clearance=+${reaperSafety.clearanceM}m, comShift=${reaperSafety.comShiftM}m, support=${reaperSafety.comSupportPct}%)`
+  );
+
+  const ringProps = getChassisProportions('hex-shredder');
+  const ringBpBase: Omit<RobotCADBlueprint, 'partsList'> = {
+    ...bpScratchBase,
+    id: 'vortex-ring-audit',
+    name: 'VORTEX RING',
+    chassisStyle: 'hex-shredder',
+    weaponType: 'fullbody-spinner',
+    chassisWidth: ringProps.chassisWidth,
+    chassisHeight: ringProps.chassisHeight,
+    chassisLength: ringProps.chassisLength,
+    wheelRadius: ringProps.wheelRadius,
+    wheelWidth: ringProps.wheelWidth,
+    wheelTrackOffset: ringProps.wheelTrackOffset,
+    wheelBaseRatio: ringProps.wheelBaseRatio,
+  };
+  const ringSafety = evaluateWeaponEngineeringSafety({
+    ...ringBpBase,
+    partsList: buildDetailedPartsList(ringBpBase),
+  });
+  assert(
+    ringSafety.allPassed && ringSafety.isRingException && ringSafety.chassisClearanceOk && ringSafety.comStabilityOk,
+    `VORTEX RING cleanly allowed as centered 360° ring spinner (isRingException=true, comShift=${ringSafety.comShiftM}m)`
+  );
+
+  // Verify the repaired custom AI front horizontal spinner also has ZERO chassis overlap & stable CoM!
+  const customSafety = evaluateWeaponEngineeringSafety(repairedBp);
+  assert(
+    customSafety.chassisClearanceOk && customSafety.clearanceM >= 0.02 && customSafety.comStabilityOk && customSafety.reachOk,
+    `Custom AI front horizontal spinner auto-cleared chassis overlap & stabilized CoM (clearance=+${customSafety.clearanceM}m, comShift=${customSafety.comShiftM}m, support=${customSafety.comSupportPct}%, reach=+${customSafety.forwardReachM}m)`
+  );
 }
 
-console.log('\nALL 15 CORE 3D PHYSICS, LARGE VISION AI CAD & ONLINE 1v1 PvP TESTS PASSED!');
+console.log('\nALL 16 CORE 3D PHYSICS, LARGE VISION AI CAD, WEAPON SAFETY & ONLINE 1v1 PvP TESTS PASSED!');

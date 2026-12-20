@@ -95,8 +95,10 @@ CRITICAL QUALITY & ENGINEERING RULES:
    - Every chassis block MUST touch or slightly overlap (0.02~0.08m) the main hull or an adjacent connected block.
    - Every wheel MUST have a clean horizontal steel axle connecting its hub directly into the chassis side wall.
    - Every root weapon joint's "pivot" MUST sit solidly on a chassis mount/pylon, and every part in "weaponJoints[].parts[]" MUST connect continuously back to [0, 0, 0].
-4. COMBAT-EFFECTIVE WEAPON REACH:
+4. COMBAT-EFFECTIVE WEAPON REACH, ZERO SELF-OVERLAP & BALANCED CoM:
    - The weapon's striking edge/tip MUST protrude cleanly beyond the front/side chassis bumper (at least +0.35m ahead of the front hull, or +0.25m radially for 360° ring spinners) so it physically hits opponent robots!
+   - ZERO SELF-INTERSECTION (CRITICAL!): For front horizontal spinners (OBSIDIAN REAPER / Tombstone style), the spinning blade's FULL 360° circle MUST clear the front chassis wall and front wheels (pivot_z + blade_radius <= hull_front_z - 0.05) — mount it on a clean overhanging top boom above the blade plane so the blade NEVER slices through its own body! (Centered 360° full-body ring spinners surrounding the hull externally like VORTEX RING are allowed.)
+   - Keep heavy weapons balanced over the wheelbase so activating the weapon does NOT shift the Center of Mass (CoM) violently or tip the robot forward!
    - Keep weapon parts above the arena floor (y > -maxWheelRadius + 0.05) at rest/spin.
 5. EXACT COORDINATE & PRIMITIVE RULES (RADIANS ONLY — NEVER DEGREES!):
    - Front faces -Z, Rear faces +Z, Up is +Y, Right is +X, Left is -X.
@@ -614,6 +616,30 @@ def audit_blueprint_json_python(bp: Dict[str, Any]) -> Dict[str, Any]:
                 f"WEAPON REACH TOO SHORT: Weapon only extends {fwd_protrusion:+.2f}m past the front chassis bumper (hull front z={hull_min_z:.2f}m). "
                 f"Extend the weapon arm/blade/drum forward (or ring radius outward) so it protrudes at least +0.35m beyond the hull and can physically strike enemy robots!"
             )
+
+        # Check front horizontal spinner self-overlap with chassis/front wheels (exempt centered 360° ring spinners!)
+        for j in joints:
+            if not isinstance(j, dict):
+                continue
+            if str(j.get("parentId") or "chassis") != "chassis":
+                continue
+            motion = str(j.get("motion") or "swing")
+            axis = j.get("axis") or [1, 0, 0]
+            piv = j.get("pivot") or [0.0, 0.0, 0.0]
+            is_y_spin = motion == "spin" and abs(float(axis[1])) >= 0.7
+            is_centered_ring = is_y_spin and abs(float(piv[0])) < 0.25 and abs(float(piv[2])) < 0.32
+            if is_y_spin and not is_centered_ring:
+                blade_r = 0.0
+                for p in _expand_mirrored_blocks_py(j.get("parts")):
+                    pb = _block_aabb_py(p)
+                    r = math.hypot(max(abs(pb[0]), abs(pb[1])), max(abs(pb[4]), abs(pb[5])))
+                    blade_r = max(blade_r, r)
+                rear_sweep_z = float(piv[2]) + blade_r
+                if rear_sweep_z > hull_min_z - 0.03:
+                    issues.append(
+                        f"WEAPON OVERLAPS CHASSIS: Front horizontal spinner '{j.get('id', 'spinner')}' (radius {blade_r:.2f}m at z={float(piv[2]):.2f}m) sweeps back to z={rear_sweep_z:.2f}m and clips through the front hull (hull front z={hull_min_z:.2f}m)! "
+                        f"Move pivot further forward (or slightly shorten blade radius) and mount it under an overhanging top boom so pivot_z + blade_radius <= hull_front_z - 0.05 with ZERO chassis overlap!"
+                    )
 
     return {
         "ok": len(issues) == 0,
@@ -1336,6 +1362,98 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
         if room.host is None and room.guest is None:
             BATTLE_ROOMS.pop(code, None)
             print(f"[PvP Room {code}] Empty room auto-deleted.", flush=True)
+
+
+# =============================================================================
+# GLOBAL ONLINE LOBBY PLAZA REAL-TIME CHAT (Chat directly on Online tab WITHOUT creating a room!)
+# =============================================================================
+LOBBY_CHAT_CLIENTS: Dict[WebSocket, str] = {}
+LOBBY_CHAT_HISTORY: List[Dict[str, Any]] = []
+
+
+async def broadcast_lobby_chat(payload: Dict[str, Any]) -> None:
+    dead: List[WebSocket] = []
+    for client_ws in list(LOBBY_CHAT_CLIENTS.keys()):
+        try:
+            if client_ws.client_state == WebSocketState.CONNECTED:
+                await client_ws.send_json(payload)
+            else:
+                dead.append(client_ws)
+        except Exception:
+            dead.append(client_ws)
+    for d in dead:
+        LOBBY_CHAT_CLIENTS.pop(d, None)
+
+
+@app.websocket("/ws/lobby-chat")
+async def ws_lobby_chat(ws: WebSocket):
+    await ws.accept()
+    LOBBY_CHAT_CLIENTS[ws] = "플레이어"
+    try:
+        await safe_ws_send(
+            ws,
+            {
+                "type": "lobby_chat_init",
+                "messages": LOBBY_CHAT_HISTORY[-60:],
+                "onlineCount": len(LOBBY_CHAT_CLIENTS),
+            },
+        )
+        await broadcast_lobby_chat(
+            {
+                "type": "lobby_chat_presence",
+                "onlineCount": len(LOBBY_CHAT_CLIENTS),
+            }
+        )
+        while True:
+            raw = await ws.receive_text()
+            try:
+                msg = json.loads(raw)
+            except Exception:
+                continue
+            mtype = msg.get("type")
+            if mtype == "ping":
+                await safe_ws_send(ws, {"type": "pong", "ts": msg.get("ts")})
+                continue
+            if mtype == "set_name":
+                nm = str(msg.get("name") or "").strip()[:20]
+                if nm:
+                    LOBBY_CHAT_CLIENTS[ws] = nm
+                continue
+            if mtype == "chat":
+                text = str(msg.get("text") or "").strip()[:160]
+                if not text:
+                    continue
+                sender = str(msg.get("senderName") or LOBBY_CHAT_CLIENTS.get(ws) or "플레이어").strip()[:20] or "플레이어"
+                LOBBY_CHAT_CLIENTS[ws] = sender
+                entry = {
+                    "id": uuid.uuid4().hex[:10],
+                    "senderName": sender,
+                    "text": text,
+                    "ts": int(time.time() * 1000),
+                    "isSystem": False,
+                }
+                LOBBY_CHAT_HISTORY.append(entry)
+                if len(LOBBY_CHAT_HISTORY) > 80:
+                    del LOBBY_CHAT_HISTORY[:-80]
+                await broadcast_lobby_chat(
+                    {
+                        "type": "lobby_chat_message",
+                        "message": entry,
+                        "onlineCount": len(LOBBY_CHAT_CLIENTS),
+                    }
+                )
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        print(f"[LobbyChat] WS error: {exc}", flush=True)
+    finally:
+        LOBBY_CHAT_CLIENTS.pop(ws, None)
+        await broadcast_lobby_chat(
+            {
+                "type": "lobby_chat_presence",
+                "onlineCount": len(LOBBY_CHAT_CLIENTS),
+            }
+        )
 
 
 # =============================================================================

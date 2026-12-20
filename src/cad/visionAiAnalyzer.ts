@@ -920,6 +920,7 @@ function measureWeaponReachMetrics(
       .filter(
         (b) =>
           !b.id.startsWith('vai-wpn-pylon-') &&
+          !b.id.startsWith('vai-wpn-spindle-') &&
           !b.id.startsWith('vai-wpn-brace-') &&
           !b.id.startsWith('vai-wpn-bearing-')
       )
@@ -1128,6 +1129,60 @@ function validateAndFixWeaponReach(
     metrics = measureWeaponReachMetrics(chassisBlocks, wheels, nextJoints, maxWheelR);
   }
 
+  // 2.5. Non-Ring Front Horizontal Spinner Self-Overlap Guard (OBSIDIAN REAPER style -> ZERO chassis/wheel clipping!)
+  // Centered 360° ring spinners (VORTEX RING style, |pivot.z| < 0.32) intentionally surround the hull and are exempt.
+  if (primaryRoot && primaryRoot.motion === 'spin' && Math.abs(primaryRoot.axis[1]) >= 0.7) {
+    const isCenteredRing = Math.abs(primaryRoot.pivot[0]) < 0.25 && Math.abs(primaryRoot.pivot[2]) < 0.32;
+    if (!isCenteredRing && primaryRoot.parts.length > 0) {
+      const measureSpinBlade = () => {
+        let maxR = 0;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        for (const p of primaryRoot.parts) {
+          const bb = measureBlockBounds(p);
+          const r = Math.hypot(
+            Math.max(Math.abs(bb.minX), Math.abs(bb.maxX)),
+            Math.max(Math.abs(bb.minZ), Math.abs(bb.maxZ))
+          );
+          if (r > maxR) maxR = r;
+          if (primaryRoot.pivot[1] + bb.minY < minY) minY = primaryRoot.pivot[1] + bb.minY;
+          if (primaryRoot.pivot[1] + bb.maxY > maxY) maxY = primaryRoot.pivot[1] + bb.maxY;
+        }
+        return { maxR, minY, maxY };
+      };
+
+      let bladeInfo = measureSpinBlade();
+      const bodyObstacles: AABB3[] = [
+        ...chassisBlocks
+          .filter(
+            (b) =>
+              !b.id.startsWith('vai-wpn-pylon-') &&
+              !b.id.startsWith('vai-wpn-spindle-') &&
+              !b.id.startsWith('vai-wpn-brace-') &&
+              !b.id.startsWith('vai-wpn-bearing-')
+          )
+          .map(measureBlockBounds),
+        ...wheels.map((w) => wheelAABB(w, maxWheelR)),
+      ];
+      // Find front-most body/wheel surface overlapping the blade's vertical spin plane
+      let obstacleFrontZ = Infinity;
+      for (const obs of bodyObstacles) {
+        if (obs.maxY >= bladeInfo.minY - 0.03 && obs.minY <= bladeInfo.maxY + 0.03) {
+          if (obs.minZ < obstacleFrontZ) obstacleFrontZ = obs.minZ;
+        }
+      }
+      if (Number.isFinite(obstacleFrontZ) && primaryRoot.pivot[2] + bladeInfo.maxR > obstacleFrontZ - 0.04) {
+        // Keep boom compact & CoM balanced: if blade radius > 0.72m, trim gently to ~0.68m first
+        if (bladeInfo.maxR > 0.72) {
+          scaleJointTree(primaryRoot.id, clampNum(0.68 / bladeInfo.maxR, 0.55, 0.95, 0.8));
+          bladeInfo = measureSpinBlade();
+        }
+        primaryRoot.pivot[2] = round3(obstacleFrontZ - bladeInfo.maxR - 0.055);
+        adjusted = true;
+      }
+    }
+  }
+
   // 3. Floor clearance guard so weapon at rest/spin never clips into the arena floor!
   if (primaryRoot && Number.isFinite(metrics.minRestY) && metrics.minRestY < -maxWheelR + 0.04) {
     const liftY = -maxWheelR + 0.06 - metrics.minRestY;
@@ -1181,13 +1236,21 @@ function repairWeaponConnectivity(
 
     if (bestGap > 0.05 && cBoxes.length > 0) {
       const { pB: pHull } = aabbClosestPoints(pivotBox, cBoxes[bestC]);
-      // Connect floating weapon pivot with ONE clean slim steel mount boom (no clutter cubes/trusses!)
+      const isFrontYSpinner =
+        j.motion === 'spin' && Math.abs(j.axis[1]) >= 0.7 && Math.abs(j.pivot[2]) >= 0.32;
+      // For front horizontal spinners, route the mount boom cleanly ABOVE the spinning blade plane so it never clips the blade!
+      const mountStart: [number, number, number] = isFrontYSpinner
+        ? [pHull[0], Math.max(pHull[1], j.pivot[1] + 0.14), pHull[2]]
+        : pHull;
+      const mountEnd: [number, number, number] = isFrontYSpinner
+        ? [j.pivot[0], j.pivot[1] + 0.14, j.pivot[2]]
+        : j.pivot;
       nextChassis.push(
         makeConnectingStrutBlock({
           id: `vai-wpn-pylon-${ji}`,
           name: `${j.name} 스틸 마운트 붐`,
-          pA: pHull,
-          pB: j.pivot,
+          pA: mountStart,
+          pB: mountEnd,
           radius: 0.048,
           embedM: 0.05,
           hexColor: secondaryHex,
@@ -1195,6 +1258,22 @@ function repairWeaponConnectivity(
           isWeapon: false,
         })
       );
+      if (isFrontYSpinner) {
+        // Vertical spindle shaft dropping cleanly from the overhead boom into the blade hub!
+        nextChassis.push(
+          makeConnectingStrutBlock({
+            id: `vai-wpn-spindle-${ji}`,
+            name: `${j.name} 수직 스핀들 마운트 축`,
+            pA: mountEnd,
+            pB: j.pivot,
+            radius: 0.046,
+            embedM: 0.03,
+            hexColor: '#334155',
+            category: 'drive-actuator',
+            isWeapon: false,
+          })
+        );
+      }
       repairs++;
     }
   }

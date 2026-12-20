@@ -1146,8 +1146,8 @@ export function buildDetailedPartsList(
       { id: 'wpn-flipper-clevis', name: '플리퍼 상단 육각 피스톤 클레비스', partGroup: 'weapon', primitive: 'hex-prism', materialSlot: 'steel-machined', size: [w * 0.36 * ws, 0.08, 0.12], position: [0, cy + h * 0.14, -l * 0.28] }
     );
   } else if (bp.weaponType === 'horizontal-spinner') {
-    const barLen = 2.65 * ws;
-    const zPos = -(l * 0.5 + 0.52 * ws);
+    const barLen = 1.72 * ws;
+    const zPos = -(l * 0.5 + 0.92 * ws);
     parts.push(
       { id: 'wpn-spin-hub', name: '스피너 육각 센터 베어링 허브', partGroup: 'weapon', primitive: 'hex-prism', materialSlot: 'frame-dark', size: [0.28, 0.28, 0.28], position: [0, cy - 0.08, zPos] },
       { id: 'wpn-spin-collar', name: '스피너 하부 토러스 스러스트 칼라', partGroup: 'weapon', primitive: 'torus-ring', materialSlot: 'steel-machined', size: [0.34, 0.08, 0.34], position: [0, cy - 0.16, zPos] },

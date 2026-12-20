@@ -938,7 +938,7 @@ export function buildCADRobotMeshes(
   const flipperLen = Math.hypot(flipperDz, flipperDy) * ws;
   const flipperClosedSlopeRad = Math.atan2(flipperDy, flipperDz);
 
-  let weaponAnchorLocal = new THREE.Vector3(0, 0.02, -(l * 0.5 + 0.52 * ws));
+  let weaponAnchorLocal = new THREE.Vector3(0, 0.02, -(l * 0.5 + 0.92 * ws));
 
   // Extra per-block PBR materials allocated for photo-scratch mode (cleaned up on dispose!)
   const customBlockMats: THREE.MeshStandardMaterial[] = [];
@@ -1573,7 +1573,9 @@ export function buildCADRobotMeshes(
     tailNeon.position.set(0, 0.12, l * 0.51);
     addPart(chassisGroup, tailNeon, new THREE.Vector3(0, 0.2, 1.0));
 
-    // Curved Overhang Spinner Boom: Octagon Mount + Truss Arch + Twin Curved Tube Spars + Torus Ring + Hex Cap
+    // Curved Overhang Spinner Boom: extended cleanly to -(l*0.5 + 0.92*ws) ABOVE blade plane (y=0.24)
+    // so the 1.72m horizontal blade spins 360° with ZERO chassis/boom/wheel overlap!
+    const boomAnchorZ = -(l * 0.5 + 0.92 * ws);
     const boomBase = new THREE.Mesh(
       createChamferedOctaGeometry(0.44, 0.22, 0.34, 0.2),
       M('armor-secondary')
@@ -1582,11 +1584,11 @@ export function buildCADRobotMeshes(
     addPart(chassisGroup, boomBase, new THREE.Vector3(0, 0.7, -0.3));
 
     const boomArch = new THREE.Mesh(
-      createTrussPlateGeometry(0.42, 0.14, 0.74, 3),
+      createTrussPlateGeometry(0.42, 0.12, 1.02 * ws, 4),
       M('armor-secondary')
     );
-    boomArch.position.set(0, h * 0.3, -l * 0.4);
-    boomArch.rotation.x = 0.42;
+    boomArch.position.set(0, h * 0.36, -(l * 0.5 + 0.22 * ws));
+    boomArch.rotation.x = 0.16;
     boomArch.castShadow = true;
     addPart(chassisGroup, boomArch, new THREE.Vector3(0, 0.55, -0.55));
 
@@ -1595,11 +1597,11 @@ export function buildCADRobotMeshes(
         createCurvedTubeGeometry(
           [
             new THREE.Vector3(side * 0.2, h * 0.4, -l * 0.2),
-            new THREE.Vector3(side * 0.21, h * 0.34, -l * 0.42),
-            new THREE.Vector3(side * 0.19, 0.12, -(l * 0.5 + 0.34 * ws)),
+            new THREE.Vector3(side * 0.21, h * 0.38, -l * 0.52),
+            new THREE.Vector3(side * 0.19, 0.24, boomAnchorZ + 0.16 * ws),
           ],
           0.032,
-          16
+          18
         ),
         M('steel-machined')
       );
@@ -1607,10 +1609,10 @@ export function buildCADRobotMeshes(
     }
 
     const boomNose = new THREE.Mesh(
-      createChamferedOctaGeometry(0.44, 0.2, 0.54 * ws, 0.22),
+      createChamferedOctaGeometry(0.44, 0.14, 0.52 * ws, 0.22),
       M('armor-secondary')
     );
-    boomNose.position.set(0, 0.06, -(l * 0.5 + 0.42 * ws));
+    boomNose.position.set(0, 0.24, boomAnchorZ + 0.12 * ws);
     boomNose.castShadow = true;
     addPart(chassisGroup, boomNose, new THREE.Vector3(0, 0.35, -0.85));
 
@@ -1619,14 +1621,14 @@ export function buildCADRobotMeshes(
       M('accent-neon')
     );
     boomRing.rotation.x = Math.PI / 2;
-    boomRing.position.set(0, 0.17, -(l * 0.5 + 0.52 * ws));
+    boomRing.position.set(0, 0.31, boomAnchorZ);
     addPart(chassisGroup, boomRing, new THREE.Vector3(0, 0.55, -0.9));
 
     const spindleCap = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.11, 0.12, 0.085, 6),
+      new THREE.CylinderGeometry(0.11, 0.12, 0.22, 6),
       M('steel-machined')
     );
-    spindleCap.position.set(0, 0.19, -(l * 0.5 + 0.52 * ws));
+    spindleCap.position.set(0, 0.24, boomAnchorZ);
     addPart(chassisGroup, spindleCap, new THREE.Vector3(0, 0.65, -0.9));
 
     // 12-Part Exposed Double-Wishbone Suspension: True V-Triangular A-Arms + Real Helical Coil Springs!
@@ -2717,8 +2719,9 @@ export function buildCADRobotMeshes(
     upperClevis.position.set(0, -0.06, -flipperLen * 0.56);
     flipArmPivot.add(upperClevis);
   } else if (bp.weaponType === 'horizontal-spinner') {
-    weaponAnchorLocal.set(0, 0.02, -(l * 0.5 + 0.52 * ws));
-    const barLen = 2.65 * ws;
+    // Extended non-overlapping horizontal spinner: 1.72m bar (radius 0.86m) at z = -(l/2 + 0.92m) -> +0.06m clean clearance from chassis & front wheels!
+    weaponAnchorLocal.set(0, 0.02, -(l * 0.5 + 0.92 * ws));
+    const barLen = 1.72 * ws;
 
     // Hexagonal Spinner Center Bearing Hub + Torus Thrust Collar
     const hub = new THREE.Mesh(

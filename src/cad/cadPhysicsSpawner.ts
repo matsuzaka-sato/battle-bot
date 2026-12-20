@@ -236,14 +236,22 @@ export function spawnCADBlueprintArena(
     bp.weaponType === 'horizontal-spinner' ||
     bp.weaponType === 'vertical-drum' ||
     bp.weaponType === 'vertical-saw' ||
-    bp.weaponType === 'twin-vertical-disc';
+    bp.weaponType === 'twin-vertical-disc' ||
+    bp.weaponType === 'overhead-hammer' ||
+    bp.weaponType === 'hammersaw' ||
+    (bp.weaponType === 'photo-custom-weapon' &&
+      Boolean(
+        bp.freeformAssembly?.weaponJoints?.[0] &&
+          (bp.freeformAssembly.weaponJoints[0].pivot[2] < -0.25 ||
+            bp.freeformAssembly.weaponJoints[0].motion === 'swing')
+      ));
   if (isFrontHeavyWeapon) {
     hullColliders.push({
       id: 'cad-counterweight',
       shape: createBoxShape(w * 0.36, wr * 0.28, l * 0.16),
-      localPosition: new Vec3(0, -wr * 0.36, l * 0.34),
+      localPosition: new Vec3(0, -wr * 0.36, l * 0.36),
       localOrientation: Quat.identity(),
-      mass: 14,
+      mass: bp.weaponType === 'horizontal-spinner' ? 18 : 14,
       friction: 0.06,
       restitution: 0.08,
       tag: 'player-chassis',
@@ -451,9 +459,8 @@ export function spawnCADBlueprintArena(
     });
     world.addJoint(playerWeaponJoint);
   } else if (bp.weaponType === 'horizontal-spinner') {
-    // Raised cleanly to y = +0.02 (0.36m+ floor clearance) + balanced 5.5kg blade mass
-    // so overhang NEVER tips the robot onto its nose or slaps the floor!
-    weaponAnchor = new Vec3(0, 0.02, -(l * 0.5 + 0.52 * ws));
+    // Extended non-overlapping horizontal spinner: 1.72m bar (half-radius 0.86m) at z = -(l/2 + 0.92m) -> +0.06m clean clearance!
+    weaponAnchor = new Vec3(0, 0.02, -(l * 0.5 + 0.92 * ws));
     playerWeaponBody = world.addBody(
       new RigidBody({
         id: 'player-weapon',
@@ -468,7 +475,7 @@ export function spawnCADBlueprintArena(
         colliders: [
           {
             id: 'pw-blade',
-            shape: createBoxShape(1.32 * ws, 0.08, 0.18 * ws),
+            shape: createBoxShape(0.86 * ws, 0.08, 0.18 * ws),
             localPosition: Vec3.zero(),
             localOrientation: Quat.identity(),
             mass: 6.5,
@@ -1177,14 +1184,23 @@ export function spawnCADBlueprintArena(
     if (
       enemyBp.weaponType === 'horizontal-spinner' ||
       enemyBp.weaponType === 'vertical-drum' ||
-      enemyBp.weaponType === 'vertical-saw'
+      enemyBp.weaponType === 'vertical-saw' ||
+      enemyBp.weaponType === 'twin-vertical-disc' ||
+      enemyBp.weaponType === 'overhead-hammer' ||
+      enemyBp.weaponType === 'hammersaw' ||
+      (enemyBp.weaponType === 'photo-custom-weapon' &&
+        Boolean(
+          enemyBp.freeformAssembly?.weaponJoints?.[0] &&
+            (enemyBp.freeformAssembly.weaponJoints[0].pivot[2] < -0.25 ||
+              enemyBp.freeformAssembly.weaponJoints[0].motion === 'swing')
+        ))
     ) {
       eHullColliders.push({
         id: 'enemy-counterweight',
         shape: createBoxShape(ew * 0.36, ewr * 0.28, el * 0.16),
-        localPosition: new Vec3(0, -ewr * 0.36, el * 0.34),
+        localPosition: new Vec3(0, -ewr * 0.36, el * 0.36),
         localOrientation: Quat.identity(),
-        mass: 14,
+        mass: enemyBp.weaponType === 'horizontal-spinner' ? 18 : 14,
         friction: 0.06,
         restitution: 0.08,
         tag: 'enemy-chassis',
@@ -1560,8 +1576,8 @@ export function spawnCADBlueprintArena(
         gyroCoupling: 0.16,
       });
     } else {
-      // horizontal-spinner (High-Torque Brushless Blade Motor!)
-      eAnchor = new Vec3(0, 0.02, -(el * 0.5 + 0.52 * ews));
+      // horizontal-spinner (High-Torque Brushless Blade Motor + Non-Overlapping Extended Boom!)
+      eAnchor = new Vec3(0, 0.02, -(el * 0.5 + 0.92 * ews));
       enemyWeaponBody = world.addBody(
         new RigidBody({
           id: 'enemy-weapon',
@@ -1577,7 +1593,7 @@ export function spawnCADBlueprintArena(
           colliders: [
             {
               id: 'ew-blade',
-              shape: createBoxShape(1.32 * ews, 0.08, 0.18 * ews),
+              shape: createBoxShape(0.86 * ews, 0.08, 0.18 * ews),
               localPosition: Vec3.zero(),
               localOrientation: Quat.identity(),
               mass: 6.5,
