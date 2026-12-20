@@ -3,6 +3,8 @@ import { FreeformWeaponJointSpec, RobotCADBlueprint, ScratchBlockSpec } from '..
 
 interface BlueprintDiagram2DProps {
   blueprint: RobotCADBlueprint;
+  /** Render enlarged full-sheet engineering blueprint for Step 1 */
+  large?: boolean;
 }
 
 function resolveJointWorldPivot(
@@ -173,7 +175,10 @@ function coilPath(x1: number, y1: number, x2: number, y2: number, coils = 5, amp
  * Renders octagons, trapezoids, triangular truss cutouts, curved tubes, capsule tanks,
  * hexagonal valves/hubs, tapered nozzles, V-wishbones, helical coils, and cogged drums!
  */
-export const BlueprintDiagram2D: React.FC<BlueprintDiagram2DProps> = ({ blueprint }) => {
+export const BlueprintDiagram2D: React.FC<BlueprintDiagram2DProps> = ({
+  blueprint,
+  large = false,
+}) => {
   const s = 30; // px per meter
   const cw = blueprint.chassisWidth * s;
   const cl = blueprint.chassisLength * s;
@@ -200,16 +205,26 @@ export const BlueprintDiagram2D: React.FC<BlueprintDiagram2DProps> = ({ blueprin
   const freeform = blueprint.freeformAssembly;
 
   return (
-    <div className="bg-slate-950/95 border border-cyan-700/70 rounded-xl p-2 shadow-2xl backdrop-blur w-60">
-      <div className="text-[10px] font-mono font-bold text-cyan-300 flex items-center justify-between mb-1">
-        <span>다중 도형 CAD 설계도</span>
+    <div
+      className={`bg-slate-950/95 border border-sky-700/60 rounded-xl shadow-2xl backdrop-blur ${
+        large ? 'p-4 w-full' : 'p-2 w-60'
+      }`}
+    >
+      <div
+        className={`font-mono font-bold text-sky-300 flex items-center justify-between ${
+          large ? 'text-xs mb-2.5' : 'text-[10px] mb-1'
+        }`}
+      >
+        <span>{large ? '2D 정밀 부품 설계도 (평면도 · 측면도)' : '2D CAD 설계도'}</span>
         <span className="text-emerald-400">
           {uniquePrimitives}종 도형 · {blueprint.partsList.length}파츠
         </span>
       </div>
       <svg
         viewBox="0 0 236 276"
-        className="w-full h-60 bg-[#061325] rounded-lg border border-cyan-900/60"
+        className={`w-full bg-[#061325] rounded-lg border border-sky-900/60 ${
+          large ? 'h-[460px]' : 'h-60'
+        }`}
       >
         <defs>
           <pattern id="bpGridFine" width="12" height="12" patternUnits="userSpaceOnUse">

@@ -129,11 +129,30 @@ const CHASSIS_STYLE_LABELS: Record<CADChassisStyle, string> = {
 };
 
 const FORGE_STEPS: { step: ForgeStep; label: string; desc: string }[] = [
-  { step: 1, label: '1. 설계도 보기', desc: '부품 분해도 및 2D 도면' },
-  { step: 2, label: '2. 3D 조립', desc: '차체·장갑 3D 형태 확인' },
-  { step: 3, label: '3. 수평 점검', desc: '바퀴 접지 및 균형 확인' },
+  { step: 1, label: '1. 설계도 보기', desc: '사진 분석 도면 · 2D 청사진' },
+  { step: 2, label: '2. 3D 조립', desc: '도면 기반 3D 부품 조립' },
+  { step: 3, label: '3. 수평·바퀴 조절', desc: '지면 수평 점검 & 바퀴 크기' },
   { step: 4, label: '4. 무기 시운전', desc: '무기 작동 및 구동 테스트' },
-  { step: 5, label: '5. 도색 완성', desc: '색상·질감 마무리 완료' },
+  { step: 5, label: '5. 자유 도색', desc: '팔레트로 색상·질감 커스텀' },
+];
+
+const CUSTOM_PAINT_PRESETS: {
+  name: string;
+  primary: string;
+  secondary: string;
+  accent: string;
+  rim: string;
+  rimInner: string;
+  emissive: boolean;
+}[] = [
+  { name: '건메탈 시안', primary: '#475569', secondary: '#1e293b', accent: '#06e6f5', rim: '#06e6f5', rimInner: '#0f172a', emissive: true },
+  { name: '스텔스 레드', primary: '#1e293b', secondary: '#0f172a', accent: '#ef4444', rim: '#f43f5e', rimInner: '#111827', emissive: true },
+  { name: '코발트 골드', primary: '#1d4ed8', secondary: '#1e293b', accent: '#facc15', rim: '#facc15', rimInner: '#1e293b', emissive: false },
+  { name: '바이퍼 그린', primary: '#14532d', secondary: '#1f2937', accent: '#22c55e', rim: '#4ade80', rimInner: '#0f172a', emissive: true },
+  { name: '타이탄 오렌지', primary: '#3f4b3b', secondary: '#27272a', accent: '#f97316', rim: '#fb923c', rimInner: '#18181b', emissive: false },
+  { name: '보텍스 퍼플', primary: '#4c1d95', secondary: '#1e1b4b', accent: '#e879f9', rim: '#d946ef', rimInner: '#1e1b4b', emissive: true },
+  { name: '펄 화이트', primary: '#e2e8f0', secondary: '#475569', accent: '#0ea5e9', rim: '#38bdf8', rimInner: '#1e293b', emissive: true },
+  { name: '크림슨 크롬', primary: '#991b1b', secondary: '#cbd5e1', accent: '#fbbf24', rim: '#f59e0b', rimInner: '#1f2937', emissive: false },
 ];
 
 const INITIAL_ARENA_TELEMETRY: ArenaBattleTelemetry = {
@@ -626,10 +645,125 @@ export function App() {
     });
   };
 
+  /** Applies custom paint palette to BOTH preset robots AND photo-uploaded freeform robots live! */
+  const applyCustomPalette = (
+    patch: Partial<RobotCADBlueprint['palette']>,
+    emissiveOverride?: boolean
+  ) => {
+    setBlueprint((prev) => {
+      if (!prev) return prev;
+      const nextPalette = { ...prev.palette, ...patch };
+      const nextEmissive =
+        emissiveOverride !== undefined
+          ? emissiveOverride
+          : prev.materialProfile.accentIsEmissive;
+
+      const recolorBlock = (blk: import('./cad/types').ScratchBlockSpec) => {
+        if (blk.id.includes('skid')) return blk;
+        if (blk.partGroup === 'accent' || blk.isEmissive) {
+          return {
+            ...blk,
+            hexColor: patch.accent ?? nextPalette.accent,
+            isEmissive: nextEmissive,
+          };
+        }
+        if (blk.partGroup === 'weapon') {
+          return {
+            ...blk,
+            hexColor: patch.accent ?? nextPalette.accent,
+          };
+        }
+        if (blk.partGroup === 'armor') {
+          return {
+            ...blk,
+            hexColor: patch.secondary ?? nextPalette.secondary,
+          };
+        }
+        if (blk.partGroup === 'chassis') {
+          return {
+            ...blk,
+            hexColor: patch.primary ?? nextPalette.primary,
+          };
+        }
+        return blk;
+      };
+
+      const nextFreeform = prev.freeformAssembly
+        ? {
+            ...prev.freeformAssembly,
+            chassisBlocks: prev.freeformAssembly.chassisBlocks.map(recolorBlock),
+            wheels: prev.freeformAssembly.wheels.map((w) => ({
+              ...w,
+              rimHex: patch.rim ?? nextPalette.rim,
+            })),
+            weaponJoints: prev.freeformAssembly.weaponJoints.map((j) => ({
+              ...j,
+              parts: j.parts.map(recolorBlock),
+            })),
+          }
+        : undefined;
+
+      const nextScratch = prev.scratchBlocks
+        ? prev.scratchBlocks.map(recolorBlock)
+        : undefined;
+
+      const merged: RobotCADBlueprint = {
+        ...prev,
+        palette: nextPalette,
+        materialProfile: {
+          ...prev.materialProfile,
+          accentIsEmissive: nextEmissive,
+        },
+        freeformAssembly: nextFreeform,
+        scratchBlocks: nextScratch,
+      };
+      return {
+        ...merged,
+        partsList: buildDetailedPartsList(merged),
+      };
+    });
+  };
+
+  /** Resizes wheels live on BOTH preset robots AND custom photo freeform robots (auto-grounded at y=0)! */
+  const applyCustomWheelSize = (nextRadius: number, nextWidth?: number) => {
+    setBlueprint((prev) => {
+      if (!prev) return prev;
+      const safeR = Math.round(Math.max(0.2, Math.min(0.7, nextRadius)) * 100) / 100;
+      const safeW =
+        nextWidth !== undefined
+          ? Math.round(Math.max(0.16, Math.min(0.56, nextWidth)) * 100) / 100
+          : Math.round(safeR * 0.78 * 100) / 100;
+      const ratioR = safeR / Math.max(0.15, prev.wheelRadius);
+      const ratioW = safeW / Math.max(0.12, prev.wheelWidth);
+
+      const nextFreeform = prev.freeformAssembly
+        ? {
+            ...prev.freeformAssembly,
+            wheels: prev.freeformAssembly.wheels.map((w) => ({
+              ...w,
+              radius: Math.round(Math.max(0.18, Math.min(0.72, w.radius * ratioR)) * 100) / 100,
+              width: Math.round(Math.max(0.14, Math.min(0.58, w.width * ratioW)) * 100) / 100,
+            })),
+          }
+        : undefined;
+
+      const merged: RobotCADBlueprint = {
+        ...prev,
+        wheelRadius: safeR,
+        wheelWidth: safeW,
+        freeformAssembly: nextFreeform,
+      };
+      return {
+        ...merged,
+        partsList: buildDetailedPartsList(merged),
+      };
+    });
+  };
+
   const handleSelectStep = (step: ForgeStep) => {
     setForgeStep(step);
     if (step === 1) {
-      setExplodedFactor(0.45);
+      setExplodedFactor(0);
       setWeaponTestActive(false);
     } else if (step === 2) {
       setExplodedFactor(0);
@@ -1323,18 +1457,109 @@ export function App() {
               )}
             </aside>
 
-            {/* Center: 3D CAD Viewport + Source Photo + 2D Blueprint + Step 3 Alignment Verifier */}
+            {/* Center: Step 1 Full Blueprint Drafting Sheet OR Steps 2~5 Live 3D Workshop Viewport */}
             <main className="flex-1 relative min-w-0 bg-slate-950">
-              {blueprint && (
-                <CADForgePreview3D
-                  blueprint={blueprint}
-                  forgeStep={forgeStep}
-                  explodedFactor={explodedFactor}
-                  weaponTestActive={weaponTestActive}
-                  showColliderBox={showColliderBox}
-                  onAlignmentReport={setAlignmentReport}
-                  onSwatchesReady={setSwatches}
-                />
+              {blueprint && forgeStep === 1 ? (
+                /* === STEP 1: FULL-STAGE PHOTO ANALYSIS & 2D ENGINEERING BLUEPRINT SHEET === */
+                <div className="w-full h-full overflow-y-auto p-5 bg-[#050d1a]">
+                  <div className="max-w-5xl mx-auto space-y-4">
+                    <div className="flex items-center justify-between flex-wrap gap-3 border-b border-slate-800 pb-3">
+                      <div>
+                        <div className="text-[11px] font-semibold text-sky-400">
+                          1단계 · 사진 분석 설계도
+                        </div>
+                        <h2 className="text-xl font-bold text-white mt-0.5">
+                          {blueprint.name} — 정밀 부품 설계 청사진
+                        </h2>
+                      </div>
+                      <button
+                        onClick={() => handleSelectStep(2)}
+                        className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow transition"
+                      >
+                        2단계: 이 설계도로 3D 조립 보기 →
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                      {/* Left 7 cols: Enlarged Crisp 2D Engineering Blueprint (Top Plan + Side Elevation) */}
+                      <div className="lg:col-span-7">
+                        <BlueprintDiagram2D blueprint={blueprint} large />
+                      </div>
+
+                      {/* Right 5 cols: Source Photo + Real Photo Engineering Analysis Report + Specs */}
+                      <div className="lg:col-span-5 space-y-4">
+                        <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2">
+                          <div className="flex items-center justify-between text-xs font-bold text-slate-200">
+                            <span>분석 대상 원본 사진</span>
+                            <span className="font-mono text-[11px] text-sky-300">
+                              {blueprint.chassisWidth.toFixed(2)} × {blueprint.chassisLength.toFixed(2)} × {blueprint.chassisHeight.toFixed(2)}m
+                            </span>
+                          </div>
+                          {blueprint.sourceImageUrl ? (
+                            <img
+                              src={blueprint.sourceImageUrl}
+                              alt={blueprint.name}
+                              className="w-full h-44 object-contain bg-white rounded-lg border border-slate-700"
+                            />
+                          ) : (
+                            <div className="w-full h-36 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center text-xs text-slate-500">
+                              저장된 커스텀 3D 도면
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+                          <div className="text-xs font-bold text-emerald-400">
+                            사진 분석 설계 노트
+                          </div>
+                          {blueprint.recognitionReport?.analysisChecklist &&
+                          blueprint.recognitionReport.analysisChecklist.length > 0 ? (
+                            <ul className="space-y-1.5 text-xs text-slate-200 leading-relaxed">
+                              {blueprint.recognitionReport.analysisChecklist.map((line, i) => (
+                                <li
+                                  key={i}
+                                  className="bg-slate-950/80 border border-slate-800 rounded-lg px-2.5 py-1.5"
+                                >
+                                  {line}
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <div className="text-xs text-slate-300 space-y-1.5 bg-slate-950/80 border border-slate-800 rounded-lg p-2.5 leading-relaxed">
+                              <div>• 차체 구조: {CHASSIS_STYLE_LABELS[blueprint.chassisStyle]}</div>
+                              <div>• 주 무장: {WEAPON_LABELS[blueprint.weaponType]}</div>
+                              <div>• 바퀴 직경: Ø{(blueprint.wheelRadius * 2).toFixed(2)}m (지면 y=0 자동 접지)</div>
+                              <div>• 구성 부품: 총 {blueprint.partsList.length}개 파츠 · {new Set(blueprint.partsList.map((p) => p.primitive)).size}종 도형</div>
+                            </div>
+                          )}
+
+                          {blueprint.recognitionReport?.pass1Report && (
+                            <details className="text-[11px] text-slate-400 bg-slate-950/70 border border-slate-800 rounded-lg p-2.5">
+                              <summary className="cursor-pointer font-semibold text-sky-300">
+                                상세 공학 분석 원문 펼치기
+                              </summary>
+                              <pre className="mt-2 whitespace-pre-wrap font-sans text-[11px] text-slate-300 leading-relaxed max-h-56 overflow-y-auto">
+                                {blueprint.recognitionReport.pass1Report}
+                              </pre>
+                            </details>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                blueprint && (
+                  <CADForgePreview3D
+                    blueprint={blueprint}
+                    forgeStep={forgeStep}
+                    explodedFactor={explodedFactor}
+                    weaponTestActive={weaponTestActive}
+                    showColliderBox={showColliderBox}
+                    onAlignmentReport={setAlignmentReport}
+                    onSwatchesReady={setSwatches}
+                  />
+                )
               )}
 
               {/* Unmistakable Full-Viewport Crafting Progress Overlay while building from uploaded photo */}
@@ -1426,58 +1651,59 @@ export function App() {
                 </div>
               )}
 
-              {/* Left Overlay: Source Photo + Multi-Shape 2D Blueprint Schematic */}
-              {blueprint && (
+              {/* Left Overlay (Steps 2~5 only): Compact Source Photo + Mini Blueprint */}
+              {blueprint && forgeStep !== 1 && (
                 <div className="absolute top-3 left-3 flex flex-col gap-2 pointer-events-none">
-                  <div className="bg-slate-900/90 border border-slate-700 rounded-xl p-2 shadow-2xl backdrop-blur w-60">
+                  <div className="bg-slate-900/90 border border-slate-700 rounded-xl p-2 shadow-2xl backdrop-blur w-56">
                     <div className="text-[10px] font-bold text-slate-300 mb-1 flex justify-between">
-                      <span>원본 AI 사진</span>
-                      <span className="text-cyan-300">
-                        {new Set(blueprint.partsList.map((p) => p.primitive)).size}종 ·{' '}
+                      <span>원본 사진</span>
+                      <span className="text-sky-300">
                         {blueprint.partsList.length}파츠
                       </span>
                     </div>
-                    <img
-                      src={blueprint.sourceImageUrl}
-                      alt="Source Photo"
-                      className="w-full h-28 object-contain bg-white rounded border border-slate-700"
-                    />
+                    {blueprint.sourceImageUrl ? (
+                      <img
+                        src={blueprint.sourceImageUrl}
+                        alt="Source Photo"
+                        className="w-full h-24 object-contain bg-white rounded border border-slate-700"
+                      />
+                    ) : (
+                      <div className="w-full h-20 rounded bg-slate-950 flex items-center justify-center text-[10px] text-slate-500">
+                        커스텀 도면
+                      </div>
+                    )}
                   </div>
-                  <BlueprintDiagram2D blueprint={blueprint} />
+                  {forgeStep === 2 && <BlueprintDiagram2D blueprint={blueprint} />}
                 </div>
               )}
 
               {/* Top-Right Step 3 Automated Ground & Alignment Verification Card */}
-              {alignmentReport && (
+              {alignmentReport && forgeStep !== 1 && (
                 <div className="absolute top-3 right-3 bg-slate-950/90 border border-emerald-700/60 rounded-xl p-2.5 shadow-2xl backdrop-blur w-56 text-[11px] font-mono space-y-1">
-                  <div className="font-sans font-black text-xs text-emerald-400 flex items-center justify-between border-b border-slate-800 pb-1">
-                    <span>3단계 접지·방향 자동검증</span>
+                  <div className="font-sans font-bold text-xs text-emerald-400 flex items-center justify-between border-b border-slate-800 pb-1">
+                    <span>수평 · 접지 상태</span>
                     <span className="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 text-[10px]">
-                      {alignmentReport.wheelsGroundedPass ? 'ALL PASS' : 'CHECK'}
+                      {alignmentReport.wheelsGroundedPass ? '정상' : '점검'}
                     </span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-400">4바퀴 최저 Y:</span>
+                    <span className="text-slate-400">바퀴 접지 오차:</span>
                     <span className="text-emerald-300">
                       {alignmentReport.maxWheelGroundErrorM.toFixed(4)} m
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-400">차체 지상고:</span>
-                    <span className="text-cyan-300">
+                    <span className="text-sky-300">
                       {(alignmentReport.chassisClearanceM * 100).toFixed(1)} cm
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-400">수평 기울기:</span>
-                    <span className="text-emerald-300">{alignmentReport.tiltDeg.toFixed(1)}° (수평)</span>
+                    <span className="text-emerald-300">{alignmentReport.tiltDeg.toFixed(1)}°</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-400">정면 정렬:</span>
-                    <span className="text-cyan-300">-Z 전진축 일치</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">구성 도형 수:</span>
+                    <span className="text-slate-400">총 부품 수:</span>
                     <span className="text-amber-300 font-bold">
                       {alignmentReport.totalShapeCount} 개
                     </span>
@@ -1485,133 +1711,315 @@ export function App() {
                 </div>
               )}
 
-              {/* Bottom Interactive Controls: Weapon Test + Exploded View + Step Navigation */}
-              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-slate-900/95 border border-slate-700 px-4 py-2 rounded-2xl shadow-2xl flex items-center gap-3 backdrop-blur">
-                <button
-                  onClick={() => {
-                    if (forgeStep < 4) setForgeStep(4);
-                    setWeaponTestActive((v) => !v);
-                  }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition ${
-                    weaponTestActive && forgeStep >= 4
-                      ? 'bg-red-600 hover:bg-red-500 text-white'
-                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-                  }`}
-                >
-                  <Zap className="w-3.5 h-3.5" />
-                  {weaponTestActive && forgeStep >= 4 ? '4단계 무기·휠 작동 중' : '4단계 무기 작동 테스트'}
-                </button>
+              {/* Step-Contextual Bottom Interactive Toolbar (Steps 2, 3, 4, 5!) */}
+              {blueprint && forgeStep !== 1 && (
+                <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-slate-900/95 border border-slate-700 px-4 py-2.5 rounded-2xl shadow-2xl flex items-center gap-3 backdrop-blur max-w-[95%] flex-wrap justify-center">
+                  {forgeStep === 2 && (
+                    <>
+                      <span className="text-xs font-bold text-sky-300">
+                        2단계 · 3D 부품 조립 상태
+                      </span>
+                      <div className="flex items-center gap-2 border-l border-slate-700 pl-3">
+                        <span className="text-[11px] font-semibold text-slate-300 whitespace-nowrap">
+                          조립 ↔ 분해도
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          value={explodedFactor}
+                          onChange={(e) => setExplodedFactor(Number(e.target.value))}
+                          className="w-28 accent-sky-500"
+                        />
+                      </div>
+                      <button
+                        onClick={() => handleSelectStep(3)}
+                        className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition"
+                      >
+                        3단계: 바퀴·수평 조절 →
+                      </button>
+                    </>
+                  )}
 
-                <div className="flex items-center gap-2 border-l border-slate-700 pl-3">
-                  <span className="text-[11px] font-bold text-cyan-300 whitespace-nowrap">
-                    도형 분해도
-                  </span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={explodedFactor}
-                    onChange={(e) => setExplodedFactor(Number(e.target.value))}
-                    className="w-24 accent-cyan-500"
-                  />
+                  {forgeStep === 3 && (
+                    <>
+                      <span className="text-xs font-bold text-emerald-300">
+                        3단계 · 바퀴 크기 &amp; 수평 조절
+                      </span>
+                      <div className="flex items-center gap-2 border-l border-slate-700 pl-3">
+                        <span className="text-[11px] text-slate-300 whitespace-nowrap">
+                          바퀴 지름 <strong className="text-amber-300 font-mono">Ø{(blueprint.wheelRadius * 2).toFixed(2)}m</strong>
+                        </span>
+                        <input
+                          type="range"
+                          min={0.22}
+                          max={0.68}
+                          step={0.02}
+                          value={blueprint.wheelRadius}
+                          onChange={(e) => applyCustomWheelSize(Number(e.target.value))}
+                          className="w-28 accent-amber-500"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2 border-l border-slate-700 pl-3">
+                        <span className="text-[11px] text-slate-300 whitespace-nowrap">
+                          바퀴 폭 <strong className="text-sky-300 font-mono">{blueprint.wheelWidth.toFixed(2)}m</strong>
+                        </span>
+                        <input
+                          type="range"
+                          min={0.18}
+                          max={0.54}
+                          step={0.02}
+                          value={blueprint.wheelWidth}
+                          onChange={(e) =>
+                            applyCustomWheelSize(blueprint.wheelRadius, Number(e.target.value))
+                          }
+                          className="w-24 accent-sky-500"
+                        />
+                      </div>
+                      <button
+                        onClick={() => handleSelectStep(4)}
+                        className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                      >
+                        4단계: 무기 시운전 →
+                      </button>
+                    </>
+                  )}
+
+                  {forgeStep === 4 && (
+                    <>
+                      <button
+                        onClick={() => setWeaponTestActive((v) => !v)}
+                        className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition ${
+                          weaponTestActive
+                            ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                            : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                        }`}
+                      >
+                        <Zap className="w-3.5 h-3.5" />
+                        {weaponTestActive ? '무기 · 휠 시운전 중 (클릭 시 정지)' : '무기 시운전 시작'}
+                      </button>
+                      <button
+                        onClick={() => setShowColliderBox((v) => !v)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition ${
+                          showColliderBox
+                            ? 'bg-emerald-950 border-emerald-500 text-emerald-300'
+                            : 'bg-slate-800 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        물리 판정 박스
+                      </button>
+                      <button
+                        onClick={() => handleSelectStep(5)}
+                        className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition"
+                      >
+                        5단계: 자유 도색 →
+                      </button>
+                    </>
+                  )}
+
+                  {forgeStep === 5 && (
+                    <>
+                      <span className="text-xs font-bold text-amber-300 flex items-center gap-1">
+                        <Palette className="w-3.5 h-3.5" />
+                        빠른 도색 팔레트
+                      </span>
+                      <div className="flex items-center gap-1.5 border-l border-slate-700 pl-3">
+                        {CUSTOM_PAINT_PRESETS.slice(0, 6).map((preset) => (
+                          <button
+                            key={preset.name}
+                            type="button"
+                            title={preset.name}
+                            onClick={() =>
+                              applyCustomPalette(
+                                {
+                                  primary: preset.primary,
+                                  secondary: preset.secondary,
+                                  accent: preset.accent,
+                                  rim: preset.rim,
+                                  rimInner: preset.rimInner,
+                                },
+                                preset.emissive
+                              )
+                            }
+                            className="w-6 h-6 rounded-full border-2 border-slate-600 hover:scale-110 hover:border-white transition overflow-hidden flex"
+                          >
+                            <span className="w-1/2 h-full" style={{ backgroundColor: preset.primary }} />
+                            <span className="w-1/2 h-full" style={{ backgroundColor: preset.accent }} />
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        onClick={() => setWeaponTestActive((v) => !v)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
+                          weaponTestActive
+                            ? 'bg-rose-950 border-rose-500 text-rose-300'
+                            : 'bg-slate-800 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        {weaponTestActive ? '무기 가동 중' : '무기 정지'}
+                      </button>
+                    </>
+                  )}
                 </div>
-
-                <button
-                  onClick={() => setShowColliderBox((v) => !v)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
-                    showColliderBox
-                      ? 'bg-emerald-950 border-emerald-500 text-emerald-300'
-                      : 'bg-slate-800 border-slate-700 text-slate-300'
-                  }`}
-                >
-                  콜라이더
-                </button>
-              </div>
+              )}
             </main>
 
-            {/* Right Panel: Step 5 Procedural PBR Material Analysis + Parametric Controls */}
+            {/* Right Panel: Step 5 Custom Paint Palette Studio + Parametric Controls */}
             <aside className="w-80 bg-slate-900 border-l border-slate-800 p-3 flex flex-col gap-3 shrink-0 overflow-y-auto">
               <div className="border-b border-slate-800 pb-2">
-                <h2 className="text-xs font-black text-amber-400 flex items-center gap-1.5">
+                <h2 className="text-xs font-bold text-amber-400 flex items-center gap-1.5">
                   <Palette className="w-4 h-4" />
-                  5단계: 사진 질감·색상 포인트 PBR 분석
+                  5단계 · 자유 도색 팔레트 &amp; 질감
                 </h2>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  사진을 그대로 붙이지 않고, 분석된 금속 질감과 포인트 위치를 현재 로봇 부위에 절차적 PBR로 도장합니다.
+                  추천 팔레트를 고르거나 부위별 색상을 직접 지정해 나만의 로봇으로 도색해 보세요.
                 </p>
               </div>
 
               {blueprint && (
                 <>
-                  {/* Analyzed Material Swatches */}
-                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 space-y-2 text-[11px]">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400">분석된 표면 질감</span>
-                      <span className="font-bold text-cyan-300">
-                        {blueprint.materialProfile.finishLabel}
-                      </span>
+                  {/* Custom Color Palette Studio */}
+                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 space-y-2.5 text-[11px]">
+                    {/* 8 One-Click Theme Palettes */}
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-semibold text-slate-400">
+                        추천 컬러 팔레트 (원클릭 적용)
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {CUSTOM_PAINT_PRESETS.map((preset) => (
+                          <button
+                            key={preset.name}
+                            type="button"
+                            onClick={() =>
+                              applyCustomPalette(
+                                {
+                                  primary: preset.primary,
+                                  secondary: preset.secondary,
+                                  accent: preset.accent,
+                                  rim: preset.rim,
+                                  rimInner: preset.rimInner,
+                                },
+                                preset.emissive
+                              )
+                            }
+                            className="p-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-slate-600 transition text-left space-y-1"
+                          >
+                            <div className="flex h-3 rounded overflow-hidden border border-slate-700">
+                              <span className="flex-1" style={{ backgroundColor: preset.primary }} />
+                              <span className="flex-1" style={{ backgroundColor: preset.secondary }} />
+                              <span className="flex-1" style={{ backgroundColor: preset.accent }} />
+                            </div>
+                            <div className="text-[9px] text-slate-300 truncate text-center">
+                              {preset.name}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                    <select
-                      value={blueprint.materialProfile.finish}
-                      onChange={(e) => {
-                        const f = e.target.value as SurfaceFinish;
-                        updateBlueprint({
-                          materialProfile: {
-                            ...blueprint.materialProfile,
-                            finish: f,
-                            finishLabel: finishLabelOf(f),
-                            metalness: f === 'brushed-gunmetal' ? 0.78 : f === 'matte-titanium' ? 0.48 : 0.64,
-                            roughness: f === 'brushed-gunmetal' ? 0.34 : f === 'matte-titanium' ? 0.56 : 0.32,
-                          },
-                        });
-                      }}
-                      className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200"
-                    >
-                      <option value="brushed-gunmetal">브러시드 건메탈 스틸 (APEX)</option>
-                      <option value="matte-titanium">매트 파우더코팅 티타늄 (REAPER)</option>
-                      <option value="metallic-paint">메탈릭 컴뱃 페인트 + 리벳 (MINOTAUR)</option>
-                    </select>
+
+                    {/* 5 Individual Custom Color Pickers */}
+                    <div className="space-y-1 pt-1 border-t border-slate-800">
+                      <div className="text-[10px] font-semibold text-slate-400">
+                        부위별 자유 색상 지정
+                      </div>
+                      <div className="grid grid-cols-5 gap-1">
+                        {[
+                          { key: 'primary' as const, label: '주장갑' },
+                          { key: 'secondary' as const, label: '보조' },
+                          { key: 'accent' as const, label: '포인트' },
+                          { key: 'rim' as const, label: '휠림' },
+                          { key: 'rimInner' as const, label: '허브' },
+                        ].map((slot) => (
+                          <label
+                            key={slot.key}
+                            className="flex flex-col items-center gap-0.5 bg-slate-900 hover:bg-slate-800 p-1 rounded border border-slate-800 cursor-pointer"
+                          >
+                            <input
+                              type="color"
+                              value={blueprint.palette[slot.key]}
+                              onChange={(e) =>
+                                applyCustomPalette({ [slot.key]: e.target.value })
+                              }
+                              className="w-7 h-5 bg-transparent cursor-pointer"
+                            />
+                            <span className="text-[9px] text-slate-400">{slot.label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Surface Finish + Neon Glow Toggle */}
+                    <div className="flex items-center gap-1.5 pt-1 border-t border-slate-800">
+                      <select
+                        value={blueprint.materialProfile.finish}
+                        onChange={(e) => {
+                          const f = e.target.value as SurfaceFinish;
+                          updateBlueprint({
+                            materialProfile: {
+                              ...blueprint.materialProfile,
+                              finish: f,
+                              finishLabel: finishLabelOf(f),
+                              metalness: f === 'brushed-gunmetal' ? 0.78 : f === 'matte-titanium' ? 0.48 : 0.64,
+                              roughness: f === 'brushed-gunmetal' ? 0.34 : f === 'matte-titanium' ? 0.56 : 0.32,
+                            },
+                          });
+                        }}
+                        className="flex-1 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
+                      >
+                        <option value="brushed-gunmetal">브러시드 메탈</option>
+                        <option value="matte-titanium">무광 티타늄</option>
+                        <option value="metallic-paint">유광 컴뱃 도장</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          applyCustomPalette({}, !blueprint.materialProfile.accentIsEmissive)
+                        }
+                        className={`px-2 py-1 rounded text-[10px] font-bold border shrink-0 transition ${
+                          blueprint.materialProfile.accentIsEmissive
+                            ? 'bg-sky-950 border-sky-500 text-sky-300'
+                            : 'bg-slate-900 border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        발광 {blueprint.materialProfile.accentIsEmissive ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
 
                     {swatches && (
-                      <div className="grid grid-cols-3 gap-1.5 pt-1">
+                      <div className="grid grid-cols-3 gap-1.5">
                         <div className="text-center">
                           <img
                             src={swatches.armorPrimary}
-                            alt="Armor PBR"
-                            className="w-full h-11 object-cover rounded border border-slate-700"
+                            alt="주장갑"
+                            className="w-full h-9 object-cover rounded border border-slate-700"
                           />
-                          <span className="text-[9px] text-slate-400">주장갑 PBR</span>
+                          <span className="text-[9px] text-slate-400">주장갑</span>
                         </div>
                         <div className="text-center">
                           <img
                             src={swatches.steelMachined}
-                            alt="Steel PBR"
-                            className="w-full h-11 object-cover rounded border border-slate-700"
+                            alt="가공 스틸"
+                            className="w-full h-9 object-cover rounded border border-slate-700"
                           />
                           <span className="text-[9px] text-slate-400">가공 스틸</span>
                         </div>
                         <div className="text-center">
                           <img
                             src={swatches.accent}
-                            alt="Point Color"
-                            className="w-full h-11 object-cover rounded border border-slate-700"
+                            alt="포인트"
+                            className="w-full h-9 object-cover rounded border border-slate-700"
                           />
-                          <span className="text-[9px] text-slate-400">포인트 컬러</span>
+                          <span className="text-[9px] text-slate-400">포인트</span>
                         </div>
                       </div>
                     )}
 
-                    <div className="text-[10px] text-slate-400 bg-slate-900/90 p-2 rounded border border-slate-800">
-                      <strong className="text-amber-300">포인트 적용 위치:</strong>{' '}
-                      {blueprint.materialProfile.accentPlacementSummary}
-                    </div>
-
-                    {/* Fine-tune PBR sliders */}
-                    <div className="space-y-1 pt-1">
+                    {/* Fine-tune Metalness & Wear sliders */}
+                    <div className="space-y-1">
                       <div className="flex justify-between">
-                        <span className="text-slate-400">금속 광택 (Metalness)</span>
-                        <span className="font-mono text-cyan-300">
+                        <span className="text-slate-400">금속 광택</span>
+                        <span className="font-mono text-sky-300">
                           {Math.round(blueprint.materialProfile.metalness * 100)}%
                         </span>
                       </div>
@@ -1629,10 +2037,10 @@ export function App() {
                             },
                           })
                         }
-                        className="w-full accent-cyan-500"
+                        className="w-full accent-sky-500"
                       />
                       <div className="flex justify-between">
-                        <span className="text-slate-400">표면 마모·스크래치</span>
+                        <span className="text-slate-400">사용감 · 스크래치</span>
                         <span className="font-mono text-amber-300">
                           {Math.round(blueprint.materialProfile.wearIntensity * 100)}%
                         </span>
@@ -1653,56 +2061,6 @@ export function App() {
                         }
                         className="w-full accent-amber-500"
                       />
-                    </div>
-
-                    {/* Color Pickers */}
-                    <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-slate-800">
-                      <label className="flex flex-col items-center gap-0.5 bg-slate-900 p-1 rounded border border-slate-800 cursor-pointer">
-                        <input
-                          type="color"
-                          value={blueprint.palette.primary}
-                          onChange={(e) =>
-                            updateBlueprint({
-                              palette: { ...blueprint.palette, primary: e.target.value },
-                            })
-                          }
-                          className="w-8 h-4 bg-transparent cursor-pointer"
-                        />
-                        <span className="text-[9px] text-slate-400">주장갑</span>
-                      </label>
-                      <label className="flex flex-col items-center gap-0.5 bg-slate-900 p-1 rounded border border-slate-800 cursor-pointer">
-                        <input
-                          type="color"
-                          value={blueprint.palette.secondary}
-                          onChange={(e) =>
-                            updateBlueprint({
-                              palette: { ...blueprint.palette, secondary: e.target.value },
-                            })
-                          }
-                          className="w-8 h-4 bg-transparent cursor-pointer"
-                        />
-                        <span className="text-[9px] text-slate-400">보조장갑</span>
-                      </label>
-                      <label className="flex flex-col items-center gap-0.5 bg-slate-900 p-1 rounded border border-slate-800 cursor-pointer">
-                        <input
-                          type="color"
-                          value={blueprint.palette.accent}
-                          onChange={(e) =>
-                            updateBlueprint({
-                              palette: {
-                                ...blueprint.palette,
-                                accent: e.target.value,
-                                rim:
-                                  blueprint.chassisStyle === 'low-stealth'
-                                    ? blueprint.palette.rim
-                                    : e.target.value,
-                              },
-                            })
-                          }
-                          className="w-8 h-4 bg-transparent cursor-pointer"
-                        />
-                        <span className="text-[9px] text-slate-400">포인트색</span>
-                      </label>
                     </div>
                   </div>
 
@@ -1820,17 +2178,11 @@ export function App() {
                     </div>
                     <input
                       type="range"
-                      min={0.18}
-                      max={0.65}
+                      min={0.2}
+                      max={0.68}
                       step={0.01}
                       value={blueprint.wheelRadius}
-                      onChange={(e) => {
-                        const nextR = Number(e.target.value);
-                        updateBlueprint({
-                          wheelRadius: nextR,
-                          wheelWidth: Math.round(nextR * 0.78 * 100) / 100,
-                        });
-                      }}
+                      onChange={(e) => applyCustomWheelSize(Number(e.target.value))}
                       className="w-full accent-amber-500"
                     />
                     <div className="flex justify-between">

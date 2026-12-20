@@ -28,16 +28,18 @@ export interface CombatDamageResult {
 }
 
 /** Minimum relative approach speed (m/s) for non-weapon chassis collisions to deal damage */
-export const HIGH_SPEED_RAM_THRESHOLD_MS = 5.5;
+export const HIGH_SPEED_RAM_THRESHOLD_MS = 6.2;
 /** Minimum impulse (N*s) for high-speed chassis ramming damage */
-export const HIGH_SPEED_MIN_IMPULSE = 42;
+export const HIGH_SPEED_MIN_IMPULSE = 48;
 /** Minimum angular speed (rad/s) required for spinning blades/drums/saws/rings to deal cutting damage */
 export const SPINNER_MIN_OMEGA_RADS = 12.0;
 /** Minimum relative contact speed (m/s) for overhead hammer swing strike */
 export const HAMMER_MIN_SPEED_MS = 2.4;
-/** Minimum crash/drop speed (m/s) for floor/wall landing shock onto suspension & wheels */
-export const ENV_LANDING_SHOCK_SPEED_MS = 4.2;
-export const ENV_LANDING_SHOCK_MIN_IMPULSE = 38;
+/** Minimum crash/drop speed (m/s) for floor landing shock onto suspension & wheels */
+export const ENV_LANDING_SHOCK_SPEED_MS = 4.6;
+export const ENV_LANDING_SHOCK_MIN_IMPULSE = 42;
+/** Wall collision shock multiplier (1% of normal -> hitting arena walls barely hurts at all!) */
+export const WALL_SHOCK_MULTIPLIER = 0.01;
 
 function isSpinningWeapon(wt: CADWeaponType): boolean {
   return (
@@ -87,8 +89,8 @@ export function evaluateCombatImpactDamage(input: CombatDamageInput): CombatDama
   const isPlayerB = tagB.startsWith('player');
   const isEnemyA = tagA.startsWith('enemy');
   const isEnemyB = tagB.startsWith('enemy');
-  const isEnvA = tagA === 'floor' || tagA === 'wall';
-  const isEnvB = tagB === 'floor' || tagB === 'wall';
+  const isWallHit = tagA === 'wall' || tagB === 'wall';
+  const isFloorHit = tagA === 'floor' || tagB === 'floor';
 
   let enemyDamageImpulse = 0;
   let playerDamageImpulse = 0;
@@ -96,13 +98,34 @@ export function evaluateCombatImpactDamage(input: CombatDamageInput): CombatDama
   let playerLandingShockImpulse = 0;
   let reason: CombatDamageResult['reason'] = 'none';
 
-  // Case 1: Robot vs Floor / Wall — Fall & Landing Shock focused on Suspension & Wheels!
+  // Case 1A: Robot vs Arena Wall -> Reduced to ~1% (100 -> 1) so wall bumps NEVER wreck wheels/armor!
+  if (isWallHit) {
+    if (impactSpeed >= ENV_LANDING_SHOCK_SPEED_MS && normalImpulse >= ENV_LANDING_SHOCK_MIN_IMPULSE) {
+      const tinyWallShock = normalImpulse * WALL_SHOCK_MULTIPLIER;
+      if (isEnemyA || isEnemyB) {
+        enemyLandingShockImpulse = tinyWallShock;
+      } else if (isPlayerA || isPlayerB) {
+        playerLandingShockImpulse = tinyWallShock;
+      }
+      // Keep reason='none' when wall shock is tiny (< 2) so walls don't spam sparks or break wheels!
+      if (tinyWallShock >= 2.5) reason = 'landing-shock';
+    }
+    return {
+      enemyDamageImpulse: 0,
+      playerDamageImpulse: 0,
+      enemyLandingShockImpulse,
+      playerLandingShockImpulse,
+      reason,
+    };
+  }
+
+  // Case 1B: Robot vs Steel Floor — Fall & Landing Shock focused on Suspension & Wheels!
   if (
-    (isEnvA || isEnvB) &&
+    isFloorHit &&
     impactSpeed >= ENV_LANDING_SHOCK_SPEED_MS &&
     normalImpulse >= ENV_LANDING_SHOCK_MIN_IMPULSE
   ) {
-    const shockScale = Math.min(2.2, 0.75 + (impactSpeed - ENV_LANDING_SHOCK_SPEED_MS) * 0.22);
+    const shockScale = Math.min(2.0, 0.72 + (impactSpeed - ENV_LANDING_SHOCK_SPEED_MS) * 0.2);
     if (isEnemyA || isEnemyB) {
       enemyLandingShockImpulse = normalImpulse * shockScale;
       reason = 'landing-shock';
@@ -206,12 +229,12 @@ export function evaluateCombatImpactDamage(input: CombatDamageInput): CombatDama
     }
   }
 
-  // Case 3: High-Speed Chassis Ramming (impactSpeed >= 5.5 m/s & strong impulse)
+  // Case 3: High-Speed Chassis Ramming (greatly reduced shock so charging into opponents doesn't snap wheels!)
   if (impactSpeed >= HIGH_SPEED_RAM_THRESHOLD_MS && normalImpulse >= HIGH_SPEED_MIN_IMPULSE) {
-    const speedFactor = Math.min(1.6, 0.55 + (impactSpeed - HIGH_SPEED_RAM_THRESHOLD_MS) * 0.18);
+    const speedFactor = Math.min(1.4, 0.5 + (impactSpeed - HIGH_SPEED_RAM_THRESHOLD_MS) * 0.14);
     const playerFaster = playerLinearSpeed >= enemyLinearSpeed;
-    const ramToEnemy = normalImpulse * (playerFaster ? 0.85 : 0.45) * speedFactor;
-    const ramToPlayer = normalImpulse * (playerFaster ? 0.35 : 0.75) * speedFactor;
+    const ramToEnemy = normalImpulse * (playerFaster ? 0.28 : 0.12) * speedFactor;
+    const ramToPlayer = normalImpulse * (playerFaster ? 0.08 : 0.24) * speedFactor;
 
     enemyDamageImpulse = Math.max(enemyDamageImpulse, ramToEnemy);
     playerDamageImpulse = Math.max(playerDamageImpulse, ramToPlayer);

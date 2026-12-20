@@ -864,14 +864,52 @@ console.log('=== BattleBot 3D Physics Engine Automated Verification ===\n');
     enemyWeaponOperational: true,
   });
   assert(
-    highSpeedRam.reason === 'high-speed' && highSpeedRam.enemyDamageImpulse > highSpeedRam.playerDamageImpulse && highSpeedRam.enemyDamageImpulse > 50,
-    `High-speed ram (8.2 m/s) deals kinetic damage (enemy=${highSpeedRam.enemyDamageImpulse.toFixed(1)}, player=${highSpeedRam.playerDamageImpulse.toFixed(1)})`
+    highSpeedRam.reason === 'high-speed' &&
+      highSpeedRam.enemyDamageImpulse > highSpeedRam.playerDamageImpulse &&
+      highSpeedRam.enemyDamageImpulse > 12 &&
+      highSpeedRam.enemyDamageImpulse < 35 &&
+      highSpeedRam.playerDamageImpulse < 12,
+    `High-speed ram (8.2 m/s) deals greatly reduced shock so charging doesn't snap wheels (enemy=${highSpeedRam.enemyDamageImpulse.toFixed(1)}, player=${highSpeedRam.playerDamageImpulse.toFixed(1)})`
   );
 
-  // Also verify CAD-vs-CAD arena spawn works cleanly with both player & enemy CAD blueprints!
+  // 5. Arena Wall impact reduced to ~1% (100 -> 1)!
+  const wallCrash = evaluateCombatImpactDamage({
+    tagA: 'wall',
+    tagB: 'player-chassis',
+    normalImpulse: 100,
+    impactSpeed: 8.5,
+    playerLinearSpeed: 8.5,
+    enemyLinearSpeed: 0,
+    playerWeaponType: 'horizontal-spinner',
+    enemyWeaponType: 'horizontal-spinner',
+    playerWeaponSpinSpeed: 62,
+    enemyWeaponSpinSpeed: 0,
+    playerWeaponOperational: true,
+    enemyWeaponOperational: true,
+  });
+  assert(
+    wallCrash.playerLandingShockImpulse <= 1.5 && wallCrash.reason === 'none',
+    `Arena wall collision shock reduced to ~1% (100 -> ${wallCrash.playerLandingShockImpulse.toFixed(2)}, reason=${wallCrash.reason})`
+  );
+
+  // 6. Reinforced wheel durability (>= 1,100 HP per wheel) + High-torque Horizontal Blade motor (>= 600 N*m)!
+  const wheelParts = parts.filter((p) => p.partGroup === 'wheel');
+  const avgWheelHp =
+    wheelParts.reduce((s, p) => s + p.durabilityHp, 0) / Math.max(1, wheelParts.length);
+  assert(
+    avgWheelHp >= 1100,
+    `Combat wheels reinforced against ramming & grazing (avgWheelHp=${avgWheelHp.toFixed(0)} HP)`
+  );
+
+  // Also verify CAD-vs-CAD arena spawn & boosted horizontal blade (OBSIDIAN REAPER style) motor torque!
   const wBoth = new PhysicsWorld();
-  const bpFull: RobotCADBlueprint = { ...bpBase, partsList: parts };
+  const bpFull: RobotCADBlueprint = { ...bpBase, weaponType: 'horizontal-spinner', partsList: parts };
   const arenaBoth = spawnCADBlueprintArena(wBoth, bpFull, bpFull);
+  assert(
+    arenaBoth.playerWeaponJoint.maxMotorTorque >= 600 &&
+      (arenaBoth.playerSpinner?.config.targetOmega ?? 0) >= 60,
+    `Horizontal blade (OBSIDIAN REAPER style) high-torque motor verified (torque=${arenaBoth.playerWeaponJoint.maxMotorTorque} N*m, omega=${arenaBoth.playerSpinner?.config.targetOmega} rad/s)`
+  );
   for (let i = 0; i < 30; i++) wBoth.step(1 / 60);
   assert(
     !Number.isNaN(arenaBoth.playerChassis.position.y) && !Number.isNaN(arenaBoth.enemyChassis.position.y),

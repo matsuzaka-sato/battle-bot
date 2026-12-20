@@ -104,8 +104,8 @@ export function spawnCADBlueprintArena(
             localPosition: Vec3.zero(),
             localOrientation: Quat.identity(),
             mass: 0,
-            friction: 0.3,
-            restitution: 0.45,
+            friction: 0.25,
+            restitution: 0.18,
             tag: 'wall',
             color: '#334155',
           },
@@ -412,10 +412,10 @@ export function spawnCADBlueprintArena(
         id: 'player-weapon',
         label: `${bp.name} Blade`,
         position: playerChassis.position.add(weaponAnchor),
-        angularVelocity: new Vec3(0, 42, 0),
-        inertiaScale: 1.65,
-        linearDamping: 0.04,
-        angularDamping: 0.01,
+        angularVelocity: new Vec3(0, 62, 0),
+        inertiaScale: 3.0,
+        linearDamping: 0.03,
+        angularDamping: 0.006,
         collisionGroup: GROUP_PLAYER,
         collisionMask: GROUP_ENV | GROUP_ENEMY,
         colliders: [
@@ -424,9 +424,9 @@ export function spawnCADBlueprintArena(
             shape: createBoxShape(1.32 * ws, 0.08, 0.18 * ws),
             localPosition: Vec3.zero(),
             localOrientation: Quat.identity(),
-            mass: 5.5,
+            mass: 6.5,
             friction: 0.22,
-            restitution: 0.45,
+            restitution: 0.55,
             tag: 'player-weapon',
             color: bp.palette.accent,
           },
@@ -442,17 +442,17 @@ export function spawnCADBlueprintArena(
       localAxisA: Vec3.unitY(),
       localAxisB: Vec3.unitY(),
       enableMotor: true,
-      motorSpeed: 42,
-      maxMotorTorque: 160,
+      motorSpeed: 62,
+      maxMotorTorque: 640,
     });
     world.addJoint(playerWeaponJoint);
     playerSpinner = new SpinWeaponController({
       chassis: playerChassis,
       weaponBody: playerWeaponBody,
       joint: playerWeaponJoint,
-      targetOmega: 42,
-      maxTorque: 160,
-      gyroCoupling: 0.12,
+      targetOmega: 62,
+      maxTorque: 640,
+      gyroCoupling: 0.14,
     });
   } else if (bp.weaponType === 'vertical-drum') {
     // Balanced 5.5kg drum with >= 0.20m safe floor clearance + pre-spun omega so ZERO floor-slap hopping!
@@ -1493,7 +1493,7 @@ export function spawnCADBlueprintArena(
         gyroCoupling: 0.16,
       });
     } else {
-      // horizontal-spinner
+      // horizontal-spinner (High-Torque Brushless Blade Motor!)
       eAnchor = new Vec3(0, 0.02, -(el * 0.5 + 0.52 * ews));
       enemyWeaponBody = world.addBody(
         new RigidBody({
@@ -1501,8 +1501,10 @@ export function spawnCADBlueprintArena(
           label: `${enemyBp.name} Blade`,
           position: enemyChassis.position.add(facePlayerQuat.rotateVec3(eAnchor)),
           orientation: facePlayerQuat,
-          angularVelocity: new Vec3(0, -38, 0),
-          inertiaScale: 1.6,
+          angularVelocity: new Vec3(0, -62, 0),
+          inertiaScale: 3.0,
+          linearDamping: 0.03,
+          angularDamping: 0.006,
           collisionGroup: GROUP_ENEMY,
           collisionMask: GROUP_ENV | GROUP_PLAYER,
           colliders: [
@@ -1511,9 +1513,9 @@ export function spawnCADBlueprintArena(
               shape: createBoxShape(1.32 * ews, 0.08, 0.18 * ews),
               localPosition: Vec3.zero(),
               localOrientation: Quat.identity(),
-              mass: 5.5,
+              mass: 6.5,
               friction: 0.22,
-              restitution: 0.45,
+              restitution: 0.55,
               tag: 'enemy-weapon',
               color: enemyBp.palette.accent,
             },
@@ -1529,16 +1531,16 @@ export function spawnCADBlueprintArena(
         localAxisA: Vec3.unitY(),
         localAxisB: Vec3.unitY(),
         enableMotor: true,
-        motorSpeed: -38,
-        maxMotorTorque: 150,
+        motorSpeed: -62,
+        maxMotorTorque: 640,
       });
       enemySpinner = new SpinWeaponController({
         chassis: enemyChassis,
         weaponBody: enemyWeaponBody,
         joint: enemyWeaponJoint,
-        targetOmega: -38,
-        maxTorque: 150,
-        gyroCoupling: 0.12,
+        targetOmega: -62,
+        maxTorque: 640,
+        gyroCoupling: 0.14,
       });
     }
     world.addJoint(enemyWeaponJoint);

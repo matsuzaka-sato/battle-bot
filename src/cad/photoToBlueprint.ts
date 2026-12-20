@@ -86,9 +86,10 @@ export function computeBlockDurabilityHp(
   const spec = MATERIAL_CATEGORY_SPECS[category];
   const vol = Math.max(0.002, size[0] * size[1] * size[2]);
   const sizeFactor = Math.max(0.75, Math.min(1.4, 0.8 + Math.cbrt(vol) * 0.65));
-  // Balanced 10x weapon durability (2.0x over 5x actuator base = ~950 HP -> tough, yet breakable under heavy punishment!)
-  const weaponMultiplier = partGroup === 'weapon' ? 2.0 : 1.0;
-  return Math.round(spec.baseHp * sizeFactor * weaponMultiplier);
+  // Balanced 10x weapon durability + reinforced combat wheels so ramming/wall grazing never snaps wheels!
+  const groupMultiplier =
+    partGroup === 'weapon' ? 2.0 : partGroup === 'wheel' ? 1.45 : 1.0;
+  return Math.round(spec.baseHp * sizeFactor * groupMultiplier);
 }
 
 export const PRIMITIVE_LABELS: Record<CADPrimitiveType, string> = {
@@ -1407,6 +1408,7 @@ export async function analyzePhotoToCADBlueprint(
         detectedWheelLabel: `자유 배치 구동부 ${v.wheels.length}모듈 (최대 Ø${(maxWheelR * 2).toFixed(2)}m)`,
         dominantColorsHex: [v.primaryHex, v.secondaryHex, v.accentHex],
         analysisChecklist: v.analysisChecklist,
+        pass1Report: pureRes.pass1Report,
         analysisEngine: 'vision-ai-freeform',
         confidenceNote: freeformAssembly.summary,
       },

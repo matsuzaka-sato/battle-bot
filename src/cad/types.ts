@@ -124,8 +124,8 @@ export const MATERIAL_CATEGORY_SPECS: Record<StructuralCategory, MaterialCategor
     label: '서스펜션·바퀴',
     shortLabel: '서스·바퀴',
     materialName: '강화 고무 타이어·위시본·코일스프링',
-    baseHp: 350,
-    damageScale: 1.0,
+    baseHp: 920,
+    damageScale: 0.55,
     colorClass: 'bg-amber-950 text-amber-300 border-amber-700/60',
     barColor: 'bg-amber-400',
   },
@@ -200,6 +200,8 @@ export interface PhotoRecognitionReport {
   confidenceNote: string;
   /** Structured Step-1 analysis findings explaining exactly what was read from the photo */
   analysisChecklist?: string[];
+  /** Full Pass-1 mechanical engineering blueprint analysis report from photo inspection */
+  pass1Report?: string;
   analysisEngine?: 'rtx-qwen2vl' | 'local-freeform-cv' | 'vision-ai-freeform' | 'local-cv-v3' | 'vision-ai';
 }
 
