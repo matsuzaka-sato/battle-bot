@@ -1,6 +1,6 @@
 import { LOCAL_VISION_SERVER_URL } from '../cad/localVisionClient';
 import { RobotDamageSummary } from '../cad/cadMeshBuilder';
-import { ImmobilizationState } from '../cad/combatDamage';
+import { ImmobilizationState, MatchOutcome } from '../cad/combatDamage';
 import { RobotCADBlueprint } from '../cad/types';
 import { DetachedLogEntry } from '../components/BattleArenaViewport';
 
@@ -95,7 +95,7 @@ export interface ArenaHudPacket {
   matchId: number;
   host: RobotHudSnapshot;
   guest: RobotHudSnapshot;
-  winner: 'none' | 'player' | 'enemy';
+  winner: MatchOutcome;
   koReason: string;
   detachedLogs: DetachedLogEntry[];
   recentImpacts: { time: string; label: string; impulse: number }[];
@@ -126,7 +126,7 @@ export interface ArenaSnapshotPacket {
   matchId: number;
   host: RobotFrameSnapshot;
   guest: RobotFrameSnapshot;
-  winner: 'none' | 'player' | 'enemy';
+  winner: MatchOutcome;
   koReason: string;
   detachedLogs: DetachedLogEntry[];
   recentImpacts: { time: string; label: string; impulse: number }[];

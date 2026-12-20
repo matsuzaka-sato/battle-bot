@@ -72,6 +72,7 @@ import {
 import { RoomChatPanel } from './components/RoomChatPanel';
 import { OnlineBattleChatWindow } from './components/OnlineBattleChatWindow';
 import { GlobalLobbyChatPanel } from './components/GlobalLobbyChatPanel';
+import { RobotStatusHud } from './components/RobotStatusHud';
 import { evaluateWeaponEngineeringSafety } from './cad/weaponSafetyAudit';
 import { BlueprintDiagram2D } from './components/BlueprintDiagram2D';
 import { CADForgePreview3D, ForgeStep } from './components/CADForgePreview3D';
@@ -2432,13 +2433,38 @@ export function App() {
               )}
 
               {arenaTelemetry.winner !== 'none' && (
-                <div className="mx-auto px-5 py-2 rounded-full bg-amber-500/25 border border-amber-400 text-amber-200 text-sm font-black flex items-center gap-2 shadow-xl backdrop-blur animate-bounce">
+                <div
+                  className={`mx-auto pointer-events-auto px-5 py-2 rounded-full text-sm font-black flex items-center gap-3 shadow-xl backdrop-blur ${
+                    arenaTelemetry.winner === 'draw'
+                      ? 'bg-indigo-500/25 border border-indigo-400 text-indigo-100'
+                      : 'bg-amber-500/25 border border-amber-400 text-amber-200'
+                  }`}
+                >
                   <Trophy className="w-4 h-4" />
-                  {arenaTelemetry.winner === 'player'
-                    ? `이동 불가 K.O. VICTORY! ${blueprint.name} 승리! (${arenaTelemetry.koReason})`
-                    : `이동 불가 K.O. DEFEAT! (${arenaTelemetry.koReason})`}
+                  <span>
+                    {arenaTelemetry.winner === 'draw'
+                      ? `DRAW! 무승부! (${arenaTelemetry.koReason})`
+                      : arenaTelemetry.winner === 'player'
+                      ? `VICTORY! ${blueprint.name} 승리! (${arenaTelemetry.koReason})`
+                      : `DEFEAT! 패배! (${arenaTelemetry.koReason})`}
+                  </span>
+                  <button
+                    onClick={() => setArenaResetKey((k) => k + 1)}
+                    className="px-3 py-1 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition"
+                  >
+                    🔄 다시 대결
+                  </button>
                 </div>
               )}
+            </div>
+
+            {/* My Robot Live Durability HUD: Weapon + 4 Wheels + Core/Armor */}
+            <div className="absolute bottom-16 left-3">
+              <RobotStatusHud
+                robotName={blueprint.name}
+                damage={arenaTelemetry.playerDamage}
+                immob={arenaTelemetry.playerImmob}
+              />
             </div>
 
             <div className="absolute bottom-3 left-3 flex items-center gap-1.5 bg-slate-950/90 border border-slate-700 px-3 py-2 rounded-xl backdrop-blur shadow-xl">
@@ -3093,7 +3119,7 @@ export function App() {
                       <div className="font-bold text-slate-200">온라인 대전 조작 안내</div>
                       <div>• <strong className="text-slate-200">W / A / S / D</strong> 또는 방향키: 전진 · 후진 · 회전</div>
                       <div>• <strong className="text-slate-200">Space</strong>: 무기 작동 (플리퍼, 해머, 해머쏘, 회전 토글 등)</div>
-                      <div>• <strong className="text-slate-200">승리 조건</strong>: 상대를 전복시키거나 구동부를 파괴해 5초간 이동 불가 상태로 만들면 K.O. 승리</div>
+                      <div>• <strong className="text-slate-200">승리 / 무승부 규칙</strong>: 상대를 5초 이동 불가(K.O.)시키거나 경기장 밖으로 밀어내면 승리 · 경기장 밖 이탈 시 패배 · 양측 무기가 모두 파괴되면 무승부</div>
                     </div>
                   </div>
                 </div>
@@ -3211,10 +3237,18 @@ export function App() {
                       )}
 
                       {pvpTelemetry.winner !== 'none' && (
-                        <div className="mx-auto pointer-events-auto flex items-center gap-3 px-5 py-2 rounded-full bg-amber-500/25 border border-amber-400 text-amber-200 text-sm font-black shadow-xl backdrop-blur">
+                        <div
+                          className={`mx-auto pointer-events-auto flex items-center gap-3 px-5 py-2 rounded-full text-sm font-black shadow-xl backdrop-blur ${
+                            pvpTelemetry.winner === 'draw'
+                              ? 'bg-indigo-500/25 border border-indigo-400 text-indigo-100'
+                              : 'bg-amber-500/25 border border-amber-400 text-amber-200'
+                          }`}
+                        >
                           <Trophy className="w-4 h-4" />
                           <span>
-                            {pvpTelemetry.winner === 'player'
+                            {pvpTelemetry.winner === 'draw'
+                              ? `ONLINE PvP DRAW! 무승부! (${pvpTelemetry.koReason})`
+                              : pvpTelemetry.winner === 'player'
                               ? `ONLINE PvP VICTORY! ${myBp.name} 승리! (${pvpTelemetry.koReason})`
                               : `ONLINE PvP DEFEAT! ${oppLabel} 승리! (${pvpTelemetry.koReason})`}
                           </span>
@@ -3226,6 +3260,15 @@ export function App() {
                           </button>
                         </div>
                       )}
+                    </div>
+
+                    {/* My Robot Live Durability HUD: Weapon + 4 Wheels + Core/Armor */}
+                    <div className="absolute bottom-16 left-3">
+                      <RobotStatusHud
+                        robotName={myBp.name}
+                        damage={pvpTelemetry.playerDamage}
+                        immob={pvpTelemetry.playerImmob}
+                      />
                     </div>
 
                     {/* Touch / Mouse Controls */}
@@ -3635,7 +3678,7 @@ export function App() {
                 </div>
                 <div className="text-[11px] text-slate-300 mt-0.5">{currentScenario.description}</div>
                 <div className="text-[10px] text-amber-300 font-semibold mt-0.5">
-                  조작: {currentScenario.controlsHint}
+                  카메라 이동: W/A/S/D (Q/E 상하 · Shift 가속 · 마우스 드래그 회전) · 장치: Space · 테스트 로봇: 방향키
                 </div>
               </div>
             </div>

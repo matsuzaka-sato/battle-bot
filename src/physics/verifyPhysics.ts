@@ -29,6 +29,7 @@ import { evaluateWeaponEngineeringSafety } from '../cad/weaponSafetyAudit';
 import {
   evaluateCombatImpactDamage,
   evaluateImmobilizationState,
+  evaluateMatchOutcome,
   KO_COUNTDOWN_SEC,
 } from '../cad/combatDamage';
 import { MATERIAL_CATEGORY_SPECS, StructuralCategory } from '../cad/types';
@@ -1845,6 +1846,68 @@ console.log('=== BattleBot 3D Physics Engine Automated Verification ===\n');
     customSafety.chassisClearanceOk && customSafety.clearanceM >= 0.02 && customSafety.comStabilityOk && customSafety.reachOk,
     `Custom AI front horizontal spinner auto-cleared chassis overlap & stabilized CoM (clearance=+${customSafety.clearanceM}m, comShift=${customSafety.comShiftM}m, support=${customSafety.comSupportPct}%, reach=+${customSafety.forwardReachM}m)`
   );
+
+  // Test 17: Match Outcome Rules (Mutual Weapon Destruction => Draw, Out-of-Bounds Ring-Out => Loss/Win)
+  console.log('\nTest 17: Match Outcome Rules (Mutual Weapon Destruction Draw & Arena Ring-Out)');
+  const okImmob = {
+    immobilized: false,
+    reason: 'none' as const,
+    reasonLabel: '정상 기동 중',
+    timerSec: 0,
+    countdownRemainingSec: KO_COUNTDOWN_SEC,
+    isKO: false,
+  };
+  const oneWeaponBroken = evaluateMatchOutcome({
+    playerPos: { x: 0, y: 0.4, z: 3 },
+    enemyPos: { x: 0, y: 0.4, z: -3 },
+    playerWeaponDestroyed: true,
+    enemyWeaponDestroyed: false,
+    playerImmob: okImmob,
+    enemyImmob: okImmob,
+  });
+  assert(
+    oneWeaponBroken.winner === 'none',
+    `Only one robot weapon destroyed keeps match live (winner=${oneWeaponBroken.winner})`
+  );
+
+  const bothWeaponsBroken = evaluateMatchOutcome({
+    playerPos: { x: 0, y: 0.4, z: 3 },
+    enemyPos: { x: 0, y: 0.4, z: -3 },
+    playerWeaponDestroyed: true,
+    enemyWeaponDestroyed: true,
+    playerImmob: okImmob,
+    enemyImmob: okImmob,
+  });
+  assert(
+    bothWeaponsBroken.winner === 'draw',
+    `Both weapons destroyed triggers immediate DRAW (${bothWeaponsBroken.koReason})`
+  );
+
+  const playerRingOut = evaluateMatchOutcome({
+    playerPos: { x: 11.8, y: 0.3, z: 2.0 },
+    enemyPos: { x: 0, y: 0.4, z: -3 },
+    playerWeaponDestroyed: false,
+    enemyWeaponDestroyed: false,
+    playerImmob: okImmob,
+    enemyImmob: okImmob,
+  });
+  assert(
+    playerRingOut.winner === 'enemy',
+    `Player leaving arena perimeter triggers Ring-Out DEFEAT (${playerRingOut.koReason})`
+  );
+
+  const enemyRingOut = evaluateMatchOutcome({
+    playerPos: { x: 0, y: 0.4, z: 3 },
+    enemyPos: { x: 1.0, y: -1.6, z: -11.5 },
+    playerWeaponDestroyed: false,
+    enemyWeaponDestroyed: false,
+    playerImmob: okImmob,
+    enemyImmob: okImmob,
+  });
+  assert(
+    enemyRingOut.winner === 'player',
+    `Enemy knocked out of arena triggers Ring-Out VICTORY (${enemyRingOut.koReason})`
+  );
 }
 
-console.log('\nALL 16 CORE 3D PHYSICS, LARGE VISION AI CAD, WEAPON SAFETY & ONLINE 1v1 PvP TESTS PASSED!');
+console.log('\nALL 17 CORE 3D PHYSICS, LARGE VISION AI CAD, WEAPON SAFETY & ONLINE 1v1 PvP TESTS PASSED!');

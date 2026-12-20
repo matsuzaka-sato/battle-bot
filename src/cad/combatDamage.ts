@@ -318,3 +318,68 @@ export function evaluateImmobilizationState(input: ImmobilizationInput): Immobil
     isKO,
   };
 }
+
+export type MatchOutcome = 'none' | 'player' | 'enemy' | 'draw';
+
+/** Arena steel deck is ±10.5m with perimeter walls at ±10.75m; crossing ±11.15m or falling below -1.2m is Ring-Out! */
+export const ARENA_OUT_OF_BOUNDS_HALF_EXTENT = 11.15;
+export const ARENA_OUT_OF_BOUNDS_MIN_Y = -1.2;
+
+export function isOutsideArenaBounds(pos: { x: number; y: number; z: number }): boolean {
+  return (
+    Math.abs(pos.x) > ARENA_OUT_OF_BOUNDS_HALF_EXTENT ||
+    Math.abs(pos.z) > ARENA_OUT_OF_BOUNDS_HALF_EXTENT ||
+    pos.y < ARENA_OUT_OF_BOUNDS_MIN_Y
+  );
+}
+
+export interface MatchOutcomeInput {
+  playerPos: { x: number; y: number; z: number };
+  enemyPos: { x: number; y: number; z: number };
+  playerWeaponDestroyed: boolean;
+  enemyWeaponDestroyed: boolean;
+  playerImmob: ImmobilizationState;
+  enemyImmob: ImmobilizationState;
+}
+
+export interface MatchOutcomeResult {
+  winner: MatchOutcome;
+  koReason: string;
+}
+
+/**
+ * Unified BattleBots Match Outcome Evaluator:
+ * 1. Ring-Out (Out of Arena Bounds): leaving the arena loses immediately (both out => draw).
+ * 2. Mutual Weapon Destruction: if BOTH robots lose their weapons => immediate Draw!
+ * 3. Immobilization Count-Out K.O.: unable to move for 5.0 seconds => K.O. (both at once => draw).
+ */
+export function evaluateMatchOutcome(input: MatchOutcomeInput): MatchOutcomeResult {
+  const playerOut = isOutsideArenaBounds(input.playerPos);
+  const enemyOut = isOutsideArenaBounds(input.enemyPos);
+
+  if (playerOut && enemyOut) {
+    return { winner: 'draw', koReason: '양측 동시 경기장 밖 이탈 (무승부)' };
+  }
+  if (enemyOut) {
+    return { winner: 'player', koReason: '경기장 밖 이탈 (링아웃)' };
+  }
+  if (playerOut) {
+    return { winner: 'enemy', koReason: '경기장 밖 이탈 (링아웃)' };
+  }
+
+  if (input.playerWeaponDestroyed && input.enemyWeaponDestroyed) {
+    return { winner: 'draw', koReason: '양측 무기 모두 파괴 (무승부)' };
+  }
+
+  if (input.playerImmob.isKO && input.enemyImmob.isKO) {
+    return { winner: 'draw', koReason: '양측 동시 이동 불가 (무승부)' };
+  }
+  if (input.enemyImmob.isKO) {
+    return { winner: 'player', koReason: input.enemyImmob.reasonLabel };
+  }
+  if (input.playerImmob.isKO) {
+    return { winner: 'enemy', koReason: input.playerImmob.reasonLabel };
+  }
+
+  return { winner: 'none', koReason: '' };
+}

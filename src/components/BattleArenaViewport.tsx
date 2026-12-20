@@ -14,8 +14,10 @@ import { spawnCADBlueprintArena } from '../cad/cadPhysicsSpawner';
 import {
   evaluateCombatImpactDamage,
   evaluateImmobilizationState,
+  evaluateMatchOutcome,
   ImmobilizationState,
   KO_COUNTDOWN_SEC,
+  MatchOutcome,
 } from '../cad/combatDamage';
 import { ConvexPolyhedronShape } from '../physics/core/Shape';
 import {
@@ -51,7 +53,7 @@ export interface ArenaBattleTelemetry {
   weaponEnergyJ: number;
   playerSpeed: number;
   activeKeys: string[];
-  winner: 'none' | 'player' | 'enemy';
+  winner: MatchOutcome;
   recentImpacts: { time: string; label: string; impulse: number }[];
 }
 
@@ -456,7 +458,7 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     const normalMat = new THREE.LineBasicMaterial({ color: '#facc15' });
 
     const recentImpacts: { time: string; label: string; impulse: number }[] = [];
-    let matchWinner: 'none' | 'player' | 'enemy' = 'none';
+    let matchWinner: MatchOutcome = 'none';
     let koReason = '';
     let playerWeaponDisabled = false;
     let enemyWeaponDisabled = false;
@@ -709,7 +711,7 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     let lastSentGuestKeySig = '';
     let lastGuestKeepaliveMs = 0;
     let lastBroadcastDetachCounter = -1;
-    let lastBroadcastWinner: 'none' | 'player' | 'enemy' = 'none';
+    let lastBroadcastWinner: MatchOutcome = 'none';
     const guestMirroredDetachedP1 = new Set<string>();
     const guestMirroredDetachedP2 = new Set<string>();
     const tmpTargetPos = new THREE.Vector3();
@@ -859,13 +861,18 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           dt: stepDt,
         });
 
-        if (enemyImmob.isKO) {
-          matchWinner = 'player';
-          koReason = enemyImmob.reasonLabel;
-          arena.setEnemyDisabled(true);
-        } else if (playerImmob.isKO) {
-          matchWinner = 'enemy';
-          koReason = playerImmob.reasonLabel;
+        const outcome = evaluateMatchOutcome({
+          playerPos: arena.playerChassis.position,
+          enemyPos: arena.enemyChassis.position,
+          playerWeaponDestroyed: playerWeaponDisabled || pSumLive.weaponDestroyed,
+          enemyWeaponDestroyed: enemyWeaponDisabled || eSumLive.weaponDestroyed,
+          playerImmob,
+          enemyImmob,
+        });
+
+        if (outcome.winner !== 'none') {
+          matchWinner = outcome.winner;
+          koReason = outcome.koReason;
           arena.setEnemyDisabled(true);
         }
       }
@@ -1112,6 +1119,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
               ? 'enemy'
               : activeHud.winner === 'enemy'
               ? 'player'
+              : activeHud.winner === 'draw'
+              ? 'draw'
               : 'none';
           koReason = activeHud.koReason;
         }

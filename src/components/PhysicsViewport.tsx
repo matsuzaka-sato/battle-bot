@@ -182,9 +182,26 @@ export const PhysicsViewport: React.FC<PhysicsViewportProps> = ({
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       const k = e.key.toLowerCase();
-      if (['w', 'a', 's', 'd', ' '].includes(k)) {
-        if (k === ' ') {
+      if (
+        [
+          'w',
+          'a',
+          's',
+          'd',
+          'q',
+          'e',
+          'shift',
+          ' ',
+          'arrowup',
+          'arrowdown',
+          'arrowleft',
+          'arrowright',
+        ].includes(k)
+      ) {
+        if (k === ' ' || k.startsWith('arrow')) {
           e.preventDefault();
+        }
+        if (k === ' ' && !e.repeat) {
           if (runtimeRef.current.triggerAction) {
             runtimeRef.current.triggerAction();
           } else if (runtimeRef.current.playerWeapon) {
@@ -197,11 +214,16 @@ export const PhysicsViewport: React.FC<PhysicsViewportProps> = ({
     const onKeyUp = (e: KeyboardEvent) => {
       keysRef.current.delete(e.key.toLowerCase());
     };
+    const onBlur = () => {
+      keysRef.current.clear();
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
     };
   }, []);
 
@@ -594,11 +616,59 @@ export const PhysicsViewport: React.FC<PhysicsViewportProps> = ({
     const comPlumbMat = new THREE.LineBasicMaterial({ color: '#f472b6', transparent: true, opacity: 0.75 });
     const trailMat = new THREE.LineBasicMaterial({ color: '#22d3ee', transparent: true, opacity: 0.85 });
 
+    const camFwd = new THREE.Vector3();
+    const camRight = new THREE.Vector3();
+    const camMove = new THREE.Vector3();
+
     const animate = () => {
       rafId = requestAnimationFrame(animate);
       const now = performance.now();
       const rawDt = Math.min((now - lastTime) / 1000, 0.05);
       lastTime = now;
+
+      // Smooth Free-Cam Pan / Fly with W/A/S/D (+ Q/E vertical, Shift 2x boost) — works even while paused!
+      const keys = keysRef.current;
+      let moveF = 0;
+      let moveR = 0;
+      let moveY = 0;
+      if (keys.has('w')) moveF += 1;
+      if (keys.has('s')) moveF -= 1;
+      if (keys.has('d')) moveR += 1;
+      if (keys.has('a')) moveR -= 1;
+      if (keys.has('e')) moveY += 1;
+      if (keys.has('q')) moveY -= 1;
+
+      if (moveF !== 0 || moveR !== 0 || moveY !== 0) {
+        camera.getWorldDirection(camFwd);
+        camFwd.y = 0;
+        if (camFwd.lengthSq() < 1e-6) {
+          camFwd.set(0, 0, -1);
+        } else {
+          camFwd.normalize();
+        }
+        camRight.crossVectors(camFwd, THREE.Object3D.DEFAULT_UP).normalize();
+
+        const camDist = camera.position.distanceTo(controls.target);
+        const baseSpeed = Math.max(6.5, Math.min(22, camDist * 0.85));
+        const speed = baseSpeed * (keys.has('shift') ? 2.0 : 1.0) * rawDt;
+
+        camMove.set(0, 0, 0);
+        if (moveF !== 0) camMove.addScaledVector(camFwd, moveF);
+        if (moveR !== 0) camMove.addScaledVector(camRight, moveR);
+        if (camMove.lengthSq() > 1e-6) camMove.normalize().multiplyScalar(speed);
+        if (moveY !== 0) camMove.y = moveY * speed * 0.75;
+
+        // Keep camera & target cleanly above the lab floor
+        if (controls.target.y + camMove.y < 0.1) {
+          camMove.y = Math.max(0, 0.1 - controls.target.y);
+        }
+        if (camera.position.y + camMove.y < 0.45) {
+          camMove.y = Math.max(0, 0.45 - camera.position.y);
+        }
+
+        camera.position.add(camMove);
+        controls.target.add(camMove);
+      }
 
       const dbg = debugRef.current;
       world.settings.velocityIterations = dbg.velocityIterations;
@@ -620,14 +690,14 @@ export const PhysicsViewport: React.FC<PhysicsViewportProps> = ({
         executeLabCommand(latestCmdRef.current.kind);
       }
 
+      // Arrow keys drive test robots in scenarios with a differential drive while WASD freely moves the camera!
       if (runtime.playerDrive) {
-        const keys = keysRef.current;
         let throttle = 0;
         let steer = 0;
-        if (keys.has('w')) throttle += 1;
-        if (keys.has('s')) throttle -= 1;
-        if (keys.has('a')) steer -= 1;
-        if (keys.has('d')) steer += 1;
+        if (keys.has('arrowup')) throttle += 1;
+        if (keys.has('arrowdown')) throttle -= 1;
+        if (keys.has('arrowleft')) steer -= 1;
+        if (keys.has('arrowright')) steer += 1;
 
         runtime.playerDrive.input.left = Math.max(-1, Math.min(1, throttle + steer * 0.9));
         runtime.playerDrive.input.right = Math.max(-1, Math.min(1, throttle - steer * 0.9));
