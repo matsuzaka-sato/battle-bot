@@ -97,7 +97,7 @@ export const OnlineBattleChatWindow: React.FC<OnlineBattleChatWindowProps> = ({
             >
               {latestMsg.senderName}:
             </span>
-            <span>{latestMsg.text}</span>
+            <span className={isMasterNickname(latestMsg.senderName) ? MASTER_NEON_CLASS : ''}>{latestMsg.text}</span>
           </button>
         )}
         <button
@@ -208,7 +208,7 @@ export const OnlineBattleChatWindow: React.FC<OnlineBattleChatWindowProps> = ({
                 >
                   {m.senderName}
                 </span>
-                <span className="text-slate-100 break-words">{m.text}</span>
+                <span className={`break-words ${isMaster ? MASTER_NEON_CLASS : 'text-slate-100'}`}>{m.text}</span>
                 <span className="text-[10px] text-slate-500 ml-1.5 font-mono">{hhmm}</span>
               </div>
             );

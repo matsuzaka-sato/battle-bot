@@ -232,7 +232,7 @@ export const GlobalLobbyChatPanel: React.FC<GlobalLobbyChatPanelProps> = ({ nick
                 >
                   {m.senderName}
                 </span>
-                <span className="text-slate-100 break-words flex-1">{m.text}</span>
+                <span className={`break-words flex-1 ${isMaster ? MASTER_NEON_CLASS : 'text-slate-100'}`}>{m.text}</span>
                 <span className="text-[10px] text-slate-500 font-mono shrink-0">{hhmm}</span>
               </div>
             );

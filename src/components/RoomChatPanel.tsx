@@ -99,7 +99,7 @@ export const RoomChatPanel: React.FC<RoomChatPanelProps> = ({
                 >
                   {m.senderName}
                 </span>
-                <span className="text-slate-200 break-words">{m.text}</span>
+                <span className={`break-words ${isMaster ? MASTER_NEON_CLASS : 'text-slate-200'}`}>{m.text}</span>
                 <span className="text-[10px] text-slate-500 ml-1.5 font-mono">{hhmm}</span>
               </div>
             );
