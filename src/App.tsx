@@ -16,6 +16,7 @@ import {
   Loader2,
   LogOut,
   Mail,
+  Megaphone,
   Palette,
   Pause,
   Play,
@@ -55,6 +56,7 @@ import {
 } from './cad/photoToBlueprint';
 import {
   checkLocalVisionServerHealth,
+  LOCAL_VISION_SERVER_URL,
   LocalVisionHealth,
 } from './cad/localVisionClient';
 import {
@@ -68,24 +70,24 @@ import {
 } from './multiplayer/roomClient';
 import {
   GarageRobotEntry,
-  loadGarageRobots,
-  removeRobotFromGarage,
-  saveRobotToGarage,
 } from './cad/garageStorage';
 import { RoomChatPanel } from './components/RoomChatPanel';
 import { OnlineBattleChatWindow } from './components/OnlineBattleChatWindow';
 import { GlobalLobbyChatPanel } from './components/GlobalLobbyChatPanel';
 import { RobotStatusHud } from './components/RobotStatusHud';
-import { AuthDialogModal, MasterMailModal } from './components/AuthModals';
+import { AuthDialogModal, MasterMailModal, ServerNoticeModal } from './components/AuthModals';
 import { RegisteredUsersChart } from './components/RegisteredUsersChart';
 import {
   AuthUser,
+  deleteUserGarageRobot,
   fetchCurrentUser,
   fetchMasterMail,
+  fetchUserGarage,
   isMasterNickname,
   loadSavedAuthToken,
   logoutAccount,
   saveAuthToken,
+  saveUserGarageRobot,
 } from './auth/authClient';
 import { evaluateWeaponEngineeringSafety } from './cad/weaponSafetyAudit';
 import { BlueprintDiagram2D } from './components/BlueprintDiagram2D';
@@ -321,8 +323,9 @@ export function App() {
   const [uploadPreviewUrl, setUploadPreviewUrl] = useState<string | null>(null);
   const [uploadElapsedSec, setUploadElapsedSec] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [garageRobots, setGarageRobots] = useState<GarageRobotEntry[]>(() => loadGarageRobots());
+  const [garageRobots, setGarageRobots] = useState<GarageRobotEntry[]>([]);
   const [garageSavedToast, setGarageSavedToast] = useState(false);
+  const [garageErrorToast, setGarageErrorToast] = useState<string | null>(null);
   const [isDraggingPhoto, setIsDraggingPhoto] = useState(false);
   const [showPromptHelper, setShowPromptHelper] = useState(false);
   const [promptLang, setPromptLang] = useState<'en' | 'ko'>('en');
@@ -388,6 +391,16 @@ export function App() {
   const [masterMailOpen, setMasterMailOpen] = useState(false);
   const [masterPendingCount, setMasterPendingCount] = useState(0);
   const [leaderboardRefreshKey, setLeaderboardRefreshKey] = useState(0);
+  const [serverNoticeOpen, setServerNoticeOpen] = useState(false);
+  const [serverNoticeHistory, setServerNoticeHistory] = useState<
+    { id: string; text: string; ts: number; deliveredTo: number }[]
+  >([]);
+  const [activeServerNotice, setActiveServerNotice] = useState<{
+    id: string;
+    senderName: string;
+    text: string;
+  } | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
 
   // === Online 1v1 PvP Multiplayer State ===
   const roomClientRef = useRef<MultiplayerRoomClient | null>(null);
@@ -395,25 +408,112 @@ export function App() {
     () => `PILOT-${Math.floor(100 + Math.random() * 900)}`
   );
 
-  // Restore saved login session on startup and automatically lock nickname to ID
+  // Global Real-Time Server Notice Listener (shows top banner for 3 seconds on every tab!)
+  useEffect(() => {
+    let closed = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let pingTimer: number | null = null;
+
+    const wsBase = LOCAL_VISION_SERVER_URL.replace(/\/$/, '').replace(/^http/, 'ws');
+    const connect = () => {
+      if (closed) return;
+      try {
+        ws = new WebSocket(`${wsBase}/ws/notice`);
+        ws.onopen = () => {
+          if (pingTimer !== null) window.clearInterval(pingTimer);
+          pingTimer = window.setInterval(() => {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+              ws.send('ping');
+            }
+          }, 20000);
+        };
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(String(ev.data)) as {
+              type?: string;
+              id?: string;
+              senderName?: string;
+              text?: string;
+            };
+            if (msg.type === 'server_notice' && msg.text) {
+              setActiveServerNotice({
+                id: msg.id || `${Date.now()}`,
+                senderName: msg.senderName || 'SATO',
+                text: msg.text,
+              });
+              if (noticeTimerRef.current !== null) {
+                window.clearTimeout(noticeTimerRef.current);
+              }
+              noticeTimerRef.current = window.setTimeout(() => {
+                setActiveServerNotice(null);
+                noticeTimerRef.current = null;
+              }, 3000);
+            }
+          } catch {
+            // ignore
+          }
+        };
+        ws.onclose = () => {
+          if (pingTimer !== null) {
+            window.clearInterval(pingTimer);
+            pingTimer = null;
+          }
+          if (!closed) {
+            reconnectTimer = window.setTimeout(connect, 3000);
+          }
+        };
+        ws.onerror = () => {
+          try {
+            ws?.close();
+          } catch {
+            // ignore
+          }
+        };
+      } catch {
+        if (!closed) {
+          reconnectTimer = window.setTimeout(connect, 3000);
+        }
+      }
+    };
+
+    connect();
+    return () => {
+      closed = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (pingTimer !== null) window.clearInterval(pingTimer);
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+      try {
+        ws?.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
+
+  // Restore saved login session on startup, lock nickname to ID, and load user's cloud garage (max 5)
   useEffect(() => {
     if (!authToken) {
       setAuthUser(null);
       setMasterPendingCount(0);
+      setGarageRobots([]);
       return;
     }
     let cancelled = false;
-    void fetchCurrentUser(authToken).then((res) => {
+    void fetchCurrentUser(authToken).then(async (res) => {
       if (cancelled) return;
       if (res) {
         setAuthUser(res.user);
         setMasterPendingCount(res.pendingCount);
         setPvpNickname(res.user.id);
+        const savedRobots = await fetchUserGarage(authToken);
+        if (!cancelled) setGarageRobots(savedRobots);
       } else {
         saveAuthToken(null);
         setAuthToken(null);
         setAuthUser(null);
         setMasterPendingCount(0);
+        setGarageRobots([]);
       }
     });
     return () => {
@@ -457,7 +557,9 @@ export function App() {
     setAuthToken(null);
     setAuthUser(null);
     setMasterMailOpen(false);
+    setServerNoticeOpen(false);
     setMasterPendingCount(0);
+    setGarageRobots([]);
     setPvpNickname(`PILOT-${Math.floor(100 + Math.random() * 900)}`);
     await logoutAccount(tok);
   };
@@ -610,11 +712,28 @@ export function App() {
   };
 
   const handleSaveCurrentToGarage = async () => {
-    if (!blueprint) return;
-    const updated = await saveRobotToGarage(blueprint);
-    setGarageRobots(updated);
-    setGarageSavedToast(true);
-    window.setTimeout(() => setGarageSavedToast(false), 1800);
+    if (!blueprint || !authToken || !authUser) return;
+    setGarageErrorToast(null);
+    try {
+      const updated = await saveUserGarageRobot(authToken, blueprint);
+      setGarageRobots(updated);
+      setGarageSavedToast(true);
+      window.setTimeout(() => setGarageSavedToast(false), 1800);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '차고지 저장에 실패했습니다.';
+      setGarageErrorToast(msg);
+      window.setTimeout(() => setGarageErrorToast(null), 3200);
+    }
+  };
+
+  const handleDeleteGarageRobot = async (robotId: string) => {
+    if (!authToken || !authUser) return;
+    try {
+      const updated = await deleteUserGarageRobot(authToken, robotId);
+      setGarageRobots(updated);
+    } catch {
+      // ignore
+    }
   };
 
   const handleEquipGarageRobot = (entry: GarageRobotEntry) => {
@@ -939,9 +1058,15 @@ export function App() {
       setExplodedFactor(0);
       setForgeStep(5);
       setWeaponTestActive(true);
-      // Automatically save every custom photo robot into My Garage so it's ready in Online PvP!
-      const updatedGarage = await saveRobotToGarage(bp);
-      setGarageRobots(updatedGarage);
+      // If logged in and garage has room (< 5) or same ID exists, auto-save to server garage!
+      if (authToken && authUser) {
+        try {
+          const updatedGarage = await saveUserGarageRobot(authToken, bp);
+          setGarageRobots(updatedGarage);
+        } catch {
+          // If 5/5 slots are already full, user can manually delete one and click "차고지에 저장"
+        }
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setUploadError(msg);
@@ -1137,17 +1262,19 @@ export function App() {
           )}
           {activeTab === 'forge' && blueprint && (
             <div className="flex items-center gap-1.5">
-              <button
-                onClick={() => void handleSaveCurrentToGarage()}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
-                  garageSavedToast
-                    ? 'bg-emerald-600 border-emerald-400 text-white'
-                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                }`}
-              >
-                {garageSavedToast ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5 text-sky-400" />}
-                {garageSavedToast ? '차고지 저장됨' : '차고지에 저장'}
-              </button>
+              {authUser && (
+                <button
+                  onClick={() => void handleSaveCurrentToGarage()}
+                  className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                    garageSavedToast
+                      ? 'bg-emerald-600 border-emerald-400 text-white'
+                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  {garageSavedToast ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5 text-sky-400" />}
+                  {garageSavedToast ? '차고지 저장됨' : `차고지에 저장 (${garageRobots.length}/5)`}
+                </button>
+              )}
               <button
                 onClick={() => setActiveTab('pvp')}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm transition"
@@ -1158,7 +1285,7 @@ export function App() {
             </div>
           )}
 
-          {/* Account Auth Controls (Sign Up / Log In / Master Mailbox / Logged-in ID) */}
+          {/* Account Auth Controls (Sign Up / Log In / Master Mailbox & Notice / Logged-in ID) */}
           <div className="h-5 w-px bg-slate-700/80 mx-0.5" />
           {!authUser ? (
             <div className="flex items-center gap-1.5">
@@ -1182,19 +1309,29 @@ export function App() {
           ) : (
             <div className="flex items-center gap-1.5">
               {authUser.role === 'master' && (
-                <button
-                  type="button"
-                  onClick={() => setMasterMailOpen(true)}
-                  className="relative flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600/90 hover:bg-amber-500 border border-amber-400/70 text-xs font-bold text-slate-950 shadow transition"
-                >
-                  <Mail className="w-3.5 h-3.5" />
-                  메일함
-                  {masterPendingCount > 0 && (
-                    <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-mono font-black animate-pulse">
-                      {masterPendingCount}
-                    </span>
-                  )}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setServerNoticeOpen(true)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-pink-600 hover:bg-pink-500 border border-pink-400/70 text-xs font-bold text-white shadow transition"
+                  >
+                    <Megaphone className="w-3.5 h-3.5" />
+                    공지
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMasterMailOpen(true)}
+                    className="relative flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600/90 hover:bg-amber-500 border border-amber-400/70 text-xs font-bold text-slate-950 shadow transition"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    메일함
+                    {masterPendingCount > 0 && (
+                      <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-mono font-black animate-pulse">
+                        {masterPendingCount}
+                      </span>
+                    )}
+                  </button>
+                </>
               )}
               <span
                 className={`px-2.5 py-1 rounded-lg bg-slate-800 border text-xs font-mono font-bold flex items-center gap-1.5 ${
@@ -1359,11 +1496,11 @@ export function App() {
                   </div>
                 )}
 
-                {/* My Saved Custom Robots Garage */}
-                {garageRobots.length > 0 && (
+                {/* My Saved Custom Robots Garage (Visible ONLY when logged in, max 5 robots!) */}
+                {authUser && garageRobots.length > 0 && (
                   <div className="border-t border-slate-800 pt-2.5 space-y-1.5">
                     <div className="text-[11px] font-bold text-sky-300 flex items-center justify-between">
-                      <span>내 차고지 ({garageRobots.length})</span>
+                      <span>내 차고지 ({garageRobots.length}/5)</span>
                       <span className="text-[10px] text-slate-400 font-normal">클릭해서 불러오기</span>
                     </div>
                     <div className="space-y-1 max-h-36 overflow-y-auto pr-0.5">
@@ -1404,7 +1541,7 @@ export function App() {
                           <button
                             type="button"
                             title="차고지에서 삭제"
-                            onClick={() => setGarageRobots(removeRobotFromGarage(entry.id))}
+                            onClick={() => void handleDeleteGarageRobot(entry.id)}
                             className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-slate-800 transition shrink-0"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -3231,11 +3368,11 @@ export function App() {
                         </span>
                       </div>
 
-                      {/* Saved Custom Photo Robots */}
-                      {garageRobots.length > 0 && (
+                      {/* Saved Custom Photo Robots (Visible ONLY when logged in, max 5) */}
+                      {authUser && garageRobots.length > 0 && (
                         <div className="space-y-1.5">
                           <div className="text-[11px] font-semibold text-sky-300">
-                            내가 만든 커스텀 로봇 ({garageRobots.length})
+                            내가 만든 커스텀 로봇 ({garageRobots.length}/5)
                           </div>
                           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                             {garageRobots.map((entry) => (
@@ -4286,6 +4423,42 @@ export function App() {
             setLeaderboardRefreshKey((k) => k + 1);
           }}
         />
+      )}
+
+      {/* Master Dedicated Server Notice Chat Modal (SATO only) */}
+      {serverNoticeOpen && authToken && authUser?.role === 'master' && (
+        <ServerNoticeModal
+          token={authToken}
+          history={serverNoticeHistory}
+          onSent={(item) => setServerNoticeHistory((prev) => [item, ...prev].slice(0, 30))}
+          onClose={() => setServerNoticeOpen(false)}
+        />
+      )}
+
+      {/* Global Top Server Notice Banner (auto-hides after 3 seconds) */}
+      {activeServerNotice && (
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 pointer-events-none max-w-xl w-[92%]">
+          <div className="px-5 py-3 rounded-2xl bg-gradient-to-r from-pink-950/95 via-slate-950/95 to-amber-950/95 border-2 border-pink-400/80 shadow-2xl backdrop-blur-md flex items-center gap-3">
+            <div className="w-8 h-8 rounded-xl bg-pink-500/25 border border-pink-400 flex items-center justify-center shrink-0">
+              <Megaphone className="w-4 h-4 text-pink-300 animate-pulse" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[10px] font-black text-pink-300 tracking-wide">
+                서버 전체 공지 · {activeServerNotice.senderName}
+              </div>
+              <div className="text-sm font-bold text-white break-words">
+                {activeServerNotice.text}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Garage Save Limit / Error Toast */}
+      {garageErrorToast && (
+        <div className="fixed top-14 right-4 z-50 px-4 py-2.5 rounded-xl bg-rose-950/95 border border-rose-500 text-xs font-bold text-rose-100 shadow-2xl">
+          {garageErrorToast}
+        </div>
       )}
     </div>
   );

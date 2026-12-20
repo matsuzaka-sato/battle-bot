@@ -10,7 +10,9 @@ import {
   KeyRound,
   Lock,
   Mail,
+  Megaphone,
   RefreshCw,
+  Send,
   ShieldCheck,
   Trash2,
   Upload,
@@ -28,6 +30,7 @@ import {
   MasterMailItem,
   registerAccount,
   restoreUsersBackup,
+  sendServerNotice,
   updateApprovedUser,
   verifyMasterSecurityCode,
 } from '../auth/authClient';
@@ -880,6 +883,145 @@ export const MasterMailModal: React.FC<MasterMailModalProps> = ({
             </div>
           )}
         </div>
+      </div>
+    </div>
+  );
+};
+
+interface ServerNoticeModalProps {
+  token: string;
+  history: { id: string; text: string; ts: number; deliveredTo: number }[];
+  onSent: (item: { id: string; text: string; ts: number; deliveredTo: number }) => void;
+  onClose: () => void;
+}
+
+export const ServerNoticeModal: React.FC<ServerNoticeModalProps> = ({
+  token,
+  history,
+  onSent,
+  onClose,
+}) => {
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = draft.trim();
+    if (!text) return;
+    setSending(true);
+    setErrorMsg(null);
+    try {
+      const res = await sendServerNotice(token, text);
+      onSent({
+        id: `${Date.now()}`,
+        text,
+        ts: Date.now(),
+        deliveredTo: res.deliveredTo,
+      });
+      setDraft('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '공지 전송에 실패했습니다.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg bg-slate-900 border border-pink-500/60 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[75vh]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-3.5 border-b border-slate-800 bg-slate-950/80 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-pink-500/20 border border-pink-400/50 flex items-center justify-center">
+              <Megaphone className="w-4 h-4 text-pink-300" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                마스터 전용 서버 공지 채팅
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-pink-500/20 border border-pink-400/50 text-pink-300">
+                  MASTER · SATO
+                </span>
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                보낸 공지는 접속 중인 모든 유저 화면 상단에 배너로 표시되고 3초 뒤 사라집니다.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-2 bg-slate-950/40 min-h-[180px]">
+          {history.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-500">
+              아직 보낸 서버 공지가 없습니다. 아래 입력창에 공지를 입력해 보세요.
+            </div>
+          ) : (
+            history.map((item) => {
+              const d = new Date(item.ts);
+              const hhmm = `${d.getHours().toString().padStart(2, '0')}:${d
+                .getMinutes()
+                .toString()
+                .padStart(2, '0')}:${d.getSeconds().toString().padStart(2, '0')}`;
+              return (
+                <div
+                  key={item.id}
+                  className="px-3 py-2 rounded-xl bg-slate-900 border border-pink-500/35 text-xs space-y-0.5"
+                >
+                  <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
+                    <span className="text-pink-400 font-bold">SATO 서버 공지</span>
+                    <span>
+                      {hhmm} · {item.deliveredTo}명에게 전송됨
+                    </span>
+                  </div>
+                  <div className="text-slate-100 font-semibold break-words">{item.text}</div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {errorMsg && (
+          <div className="px-4 pt-2">
+            <div className="px-3 py-1.5 rounded-lg bg-rose-950/70 border border-rose-500/60 text-xs text-rose-200 font-semibold">
+              {errorMsg}
+            </div>
+          </div>
+        )}
+
+        <form
+          onSubmit={(e) => void handleSend(e)}
+          className="p-3 border-t border-slate-800 bg-slate-900 flex items-center gap-2"
+        >
+          <input
+            type="text"
+            autoFocus
+            value={draft}
+            maxLength={200}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="전체 유저 상단에 띄울 서버 공지 입력 후 Enter..."
+            className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-pink-500"
+          />
+          <button
+            type="submit"
+            disabled={sending || !draft.trim()}
+            className="px-4 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-bold flex items-center gap-1.5 transition shrink-0"
+          >
+            <Send className="w-3.5 h-3.5" />
+            {sending ? '전송 중' : '공지 전송'}
+          </button>
+        </form>
       </div>
     </div>
   );

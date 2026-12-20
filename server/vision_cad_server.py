@@ -1711,6 +1711,19 @@ def init_auth_db() -> None:
                         """,
                     )
 
+                    _db_exec(
+                        conn,
+                        """
+                        CREATE TABLE IF NOT EXISTS user_robots (
+                            user_id TEXT NOT NULL,
+                            robot_id TEXT NOT NULL,
+                            blueprint_json TEXT NOT NULL,
+                            saved_at DOUBLE PRECISION NOT NULL,
+                            PRIMARY KEY (user_id, robot_id)
+                        )
+                        """,
+                    )
+
                     # Ensure Master account (SATO) always exists and is approved
                     row = _db_exec(
                         conn,
@@ -2402,6 +2415,200 @@ async def auth_admin_restore(
         "restoredCount": restored,
         "message": f"백업에서 {restored}명의 유저 계정을 성공적으로 복원했습니다.",
     }
+
+
+# =============================================================================
+# MASTER SERVER NOTICE BROADCAST (/ws/notice + /api/admin/notice)
+# =============================================================================
+NOTICE_CLIENTS: set = set()
+
+
+async def broadcast_server_notice(payload: Dict[str, Any]) -> None:
+    stale = []
+    for ws in list(NOTICE_CLIENTS):
+        ok = await safe_ws_send(ws, payload)
+        if not ok:
+            stale.append(ws)
+    for ws in stale:
+        NOTICE_CLIENTS.discard(ws)
+
+
+@app.websocket("/ws/notice")
+async def ws_server_notice(websocket: WebSocket):
+    await websocket.accept()
+    NOTICE_CLIENTS.add(websocket)
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            if raw == "ping" or raw.startswith('{"type":"ping"'):
+                await safe_ws_send(websocket, {"type": "pong"})
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        NOTICE_CLIENTS.discard(websocket)
+
+
+@app.post("/api/admin/notice")
+async def post_admin_notice(
+    payload: Dict[str, Any] = Body(...),
+    authorization: Optional[str] = Header(default=None),
+):
+    token = _extract_bearer_token(authorization)
+    user = _get_session_user(token)
+    if not user or user["role"] != "master":
+        raise HTTPException(status_code=403, detail="마스터 계정만 서버 공지를 보낼 수 있습니다.")
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="공지 내용을 입력해 주세요.")
+    clean_text = text[:200]
+    notice_entry = {
+        "type": "server_notice",
+        "id": uuid.uuid4().hex[:10],
+        "senderName": user["id"],
+        "text": clean_text,
+        "ts": int(time.time() * 1000),
+    }
+    await broadcast_server_notice(notice_entry)
+    return {"ok": True, "notice": notice_entry, "deliveredTo": len(NOTICE_CLIENTS)}
+
+
+# =============================================================================
+# LOGGED-IN USER CLOUD GARAGE (Max 5 Custom Robots per Account, Persistent DB!)
+# =============================================================================
+MAX_USER_GARAGE_ROBOTS = 5
+
+
+def _list_user_garage(conn: Any, user_id: str) -> List[Dict[str, Any]]:
+    rows = _db_exec(
+        conn,
+        """
+        SELECT robot_id, blueprint_json, saved_at
+        FROM user_robots
+        WHERE LOWER(user_id) = LOWER(?)
+        ORDER BY saved_at DESC
+        LIMIT 5
+        """,
+        (user_id,),
+    ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        try:
+            bp = json.loads(r["blueprint_json"])
+            out.append(
+                {
+                    "id": r["robot_id"],
+                    "savedAt": int(float(r["saved_at"]) * 1000),
+                    "blueprint": bp,
+                }
+            )
+        except Exception:
+            continue
+    return out
+
+
+@app.get("/api/garage")
+async def get_user_garage(authorization: Optional[str] = Header(default=None)):
+    token = _extract_bearer_token(authorization)
+    user = _get_session_user(token)
+    if not user:
+        raise HTTPException(status_code=401, detail="로그인 후 차고지를 이용할 수 있습니다.")
+    with AUTH_DB_LOCK:
+        conn = _open_auth_db()
+        try:
+            robots = _list_user_garage(conn, user["id"])
+            return {"ok": True, "robots": robots, "maxSlots": MAX_USER_GARAGE_ROBOTS}
+        finally:
+            conn.close()
+
+
+@app.post("/api/garage")
+async def save_user_garage(
+    payload: Dict[str, Any] = Body(...),
+    authorization: Optional[str] = Header(default=None),
+):
+    token = _extract_bearer_token(authorization)
+    user = _get_session_user(token)
+    if not user:
+        raise HTTPException(status_code=401, detail="로그인 후 차고지에 저장할 수 있습니다.")
+
+    bp = payload.get("blueprint")
+    if not isinstance(bp, dict) or not str(bp.get("id") or "").strip() or not str(bp.get("name") or "").strip():
+        raise HTTPException(status_code=400, detail="올바른 로봇 설계도 데이터가 아닙니다.")
+
+    robot_id = str(bp["id"]).strip()[:80]
+    bp_json = json.dumps(bp, ensure_ascii=False)
+    if len(bp_json.encode("utf-8")) > 2_000_000:
+        raise HTTPException(status_code=413, detail="로봇 데이터 크기가 너무 큽니다.")
+
+    now = time.time()
+    with AUTH_DB_LOCK:
+        conn = _open_auth_db()
+        try:
+            existing = _db_exec(
+                conn,
+                "SELECT robot_id FROM user_robots WHERE LOWER(user_id) = LOWER(?) AND robot_id = ?",
+                (user["id"], robot_id),
+            ).fetchone()
+
+            if existing is not None:
+                _db_exec(
+                    conn,
+                    """
+                    UPDATE user_robots
+                    SET blueprint_json = ?, saved_at = ?
+                    WHERE LOWER(user_id) = LOWER(?) AND robot_id = ?
+                    """,
+                    (bp_json, now, user["id"], robot_id),
+                )
+            else:
+                cnt_row = _db_exec(
+                    conn,
+                    "SELECT COUNT(*) AS cnt FROM user_robots WHERE LOWER(user_id) = LOWER(?)",
+                    (user["id"],),
+                ).fetchone()
+                cnt = int(cnt_row["cnt"]) if cnt_row else 0
+                if cnt >= MAX_USER_GARAGE_ROBOTS:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"차고지는 계정당 최대 {MAX_USER_GARAGE_ROBOTS}개까지 저장할 수 있습니다. 기존 로봇을 삭제한 뒤 저장해 주세요.",
+                    )
+                _db_exec(
+                    conn,
+                    """
+                    INSERT INTO user_robots (user_id, robot_id, blueprint_json, saved_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (user["id"], robot_id, bp_json, now),
+                )
+            conn.commit()
+            robots = _list_user_garage(conn, user["id"])
+            return {"ok": True, "robots": robots, "maxSlots": MAX_USER_GARAGE_ROBOTS}
+        finally:
+            conn.close()
+
+
+@app.delete("/api/garage/{robot_id}")
+async def delete_user_garage(robot_id: str, authorization: Optional[str] = Header(default=None)):
+    token = _extract_bearer_token(authorization)
+    user = _get_session_user(token)
+    if not user:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+    clean_id = robot_id.strip()
+    with AUTH_DB_LOCK:
+        conn = _open_auth_db()
+        try:
+            _db_exec(
+                conn,
+                "DELETE FROM user_robots WHERE LOWER(user_id) = LOWER(?) AND robot_id = ?",
+                (user["id"], clean_id),
+            )
+            conn.commit()
+            robots = _list_user_garage(conn, user["id"])
+            return {"ok": True, "robots": robots, "maxSlots": MAX_USER_GARAGE_ROBOTS}
+        finally:
+            conn.close()
 
 
 # =============================================================================

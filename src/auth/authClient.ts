@@ -1,4 +1,6 @@
 import { LOCAL_VISION_SERVER_URL } from '../cad/localVisionClient';
+import { compressThumbnail, GarageRobotEntry } from '../cad/garageStorage';
+import { RobotCADBlueprint } from '../cad/types';
 
 export type AuthUserRole = 'master' | 'user';
 export type AccountStatus = 'pending' | 'approved' | 'rejected';
@@ -197,6 +199,79 @@ export async function restoreUsersBackup(
     throw new Error(await parseJsonError(res, `백업 복원 실패 (${res.status})`));
   }
   return (await res.json()) as { restoredCount: number; message: string };
+}
+
+export async function sendServerNotice(
+  token: string,
+  text: string
+): Promise<{ deliveredTo: number }> {
+  const res = await fetch(`${LOCAL_VISION_SERVER_URL}/api/admin/notice`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ text: text.trim() }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseJsonError(res, `서버 공지 전송 실패 (${res.status})`));
+  }
+  return (await res.json()) as { deliveredTo: number };
+}
+
+export async function fetchUserGarage(token: string): Promise<GarageRobotEntry[]> {
+  try {
+    const res = await fetch(`${LOCAL_VISION_SERVER_URL}/api/garage`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { robots?: GarageRobotEntry[] };
+    return Array.isArray(data.robots) ? data.robots : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveUserGarageRobot(
+  token: string,
+  bp: RobotCADBlueprint
+): Promise<GarageRobotEntry[]> {
+  const thumb = await compressThumbnail(bp.sourceImageUrl);
+  const compactBp: RobotCADBlueprint = {
+    ...bp,
+    sourceImageUrl: thumb,
+  };
+  const res = await fetch(`${LOCAL_VISION_SERVER_URL}/api/garage`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ blueprint: compactBp }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseJsonError(res, `차고지 저장 실패 (${res.status})`));
+  }
+  const data = (await res.json()) as { robots?: GarageRobotEntry[] };
+  return Array.isArray(data.robots) ? data.robots : [];
+}
+
+export async function deleteUserGarageRobot(
+  token: string,
+  robotId: string
+): Promise<GarageRobotEntry[]> {
+  const res = await fetch(
+    `${LOCAL_VISION_SERVER_URL}/api/garage/${encodeURIComponent(robotId)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    }
+  );
+  if (!res.ok) {
+    throw new Error(await parseJsonError(res, `차고지 삭제 실패 (${res.status})`));
+  }
+  const data = (await res.json()) as { robots?: GarageRobotEntry[] };
+  return Array.isArray(data.robots) ? data.robots : [];
 }
 
 export async function verifyMasterSecurityCode(

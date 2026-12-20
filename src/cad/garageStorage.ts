@@ -13,7 +13,7 @@ export interface GarageRobotEntry {
  * Compresses a dataURL image to a tiny 128px JPEG thumbnail (<10KB) so custom
  * photo robots save reliably into localStorage without hitting quota limits.
  */
-async function compressThumbnail(imageUrl: string): Promise<string> {
+export async function compressThumbnail(imageUrl: string): Promise<string> {
   if (!imageUrl || !imageUrl.startsWith('data:')) return imageUrl;
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
