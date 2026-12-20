@@ -14,11 +14,9 @@ import {
 } from './photoScratchSynthesizer';
 import { requestPureVisionBlueprint } from './localVisionClient';
 import {
-  parseVisionCADJson,
   VisionAIConfig,
   VisionFreeformResult,
 } from './visionAiAnalyzer';
-import upgradedPresetsRaw from './upgradedPresets.json';
 
 export function classifyStructuralCategory(
   id: string,
@@ -1472,25 +1470,7 @@ export async function analyzePhotoToCADBlueprint(
     });
   }
 
-  // === UPGRADED AI PRESETS (Generated with the upgraded Vision AI CAD pipeline!) ===
-  const presetKey = (options.id ?? '').replace(/^enemy-/, '');
-  const presetPayload = (upgradedPresetsRaw as Record<string, unknown>)[presetKey];
-  if (presetPayload && typeof presetPayload === 'object') {
-    const parsed = parseVisionCADJson(JSON.stringify(presetPayload), 'gemini-3-flash-preview');
-    if (parsed) {
-      return buildBlueprintFromVisionResult(parsed, imageUrl, {
-        id: options.id ?? presetKey,
-        name: options.name.trim() || parsed.robotName || presetKey,
-        modelLabel: 'gemini-3-flash-preview',
-        summaryPrefix: '[업그레이드 Vision AI 설계] ',
-        isCustomUpload: false,
-        accentIsEmissive: options.accentIsEmissive,
-        accentPlacement: options.accentPlacement,
-      });
-    }
-  }
-
-  // === BUILT-IN REFERENCE PRESETS ONLY (for Arena Rival / Quick Preview) ===
+  // === BUILT-IN REFERENCE PRESETS (Precision 57~66 Part Hand-Tuned CAD Archetypes!) ===
   let img: HTMLImageElement | null = null;
   try {
     img = await loadImage(imageUrl);

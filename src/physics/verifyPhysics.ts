@@ -22,7 +22,6 @@ import {
   classifyRobotFromImageData,
   getChassisProportions,
 } from '../cad/photoToBlueprint';
-import upgradedPresetsJson from '../cad/upgradedPresets.json';
 import { synthesizeScratchRobotFromImageData } from '../cad/photoScratchSynthesizer';
 import { decomposePhotoToFreeformAssembly } from '../cad/freeformPhotoDecomposer';
 import { auditFreeformAssembly, parseVisionCADJson } from '../cad/visionAiAnalyzer';
@@ -2057,61 +2056,6 @@ console.log('=== BattleBot 3D Physics Engine Automated Verification ===\n');
       overheadSafety.forwardReachM >= 0.2,
     `Overhead downward-striking hitbox extended cleanly past front auxiliary ramp (auditReach=+${overheadAudit.weaponReachForwardM}m, safetyReach=+${overheadSafety.forwardReachM}m)`
   );
-
-  // Test 19: All 6 Upgraded AI Presets Pass CAD Audit, Weapon Safety & Low-Bounce Physics Stability
-  console.log('\nTest 19: Upgraded AI 6-Preset Roster Audit & Anti-Bounce Stability');
-  for (const [presetId, rawObj] of Object.entries(upgradedPresetsJson as Record<string, unknown>)) {
-    const parsedP = parseVisionCADJson(JSON.stringify(rawObj), 'gemini-3-flash-preview');
-    assert(parsedP !== null, `Upgraded preset [${presetId}] parsed cleanly`);
-    const auditP = auditFreeformAssembly(parsedP!);
-    assert(
-      auditP.floatingChassisCount === 0 &&
-        auditP.floatingWheelCount === 0 &&
-        auditP.floatingWeaponPartCount === 0 &&
-        auditP.totalParts >= 20,
-      `Upgraded preset [${presetId}] zero floating parts (${auditP.totalParts} parts, reach=${auditP.weaponReachForwardM}m)`
-    );
-
-    const pBase: Omit<RobotCADBlueprint, 'partsList'> = {
-      ...bpScratchBase,
-      id: presetId,
-      name: parsedP!.robotName || presetId,
-      weaponType: 'photo-custom-weapon',
-      chassisWidth: parsedP!.chassisWidth,
-      chassisHeight: parsedP!.chassisHeight,
-      chassisLength: parsedP!.chassisLength,
-      wheelRadius: Math.max(...parsedP!.wheels.map((w) => w.radius)),
-      wheelWidth: parsedP!.wheels[0].width,
-      freeformAssembly: {
-        summary: parsedP!.notes,
-        source: 'vision-ai-freeform',
-        chassisBlocks: parsedP!.chassisBlocks,
-        wheels: parsedP!.wheels,
-        weaponJoints: parsedP!.weaponJoints,
-      },
-      scratchBlocks: parsedP!.chassisBlocks,
-    };
-    const pFull: RobotCADBlueprint = { ...pBase, partsList: buildDetailedPartsList(pBase) };
-    const safetyP = evaluateWeaponEngineeringSafety(pFull);
-    assert(
-      safetyP.chassisClearanceOk && safetyP.comStabilityOk,
-      `Upgraded preset [${presetId}] safety audit passed (clr=${safetyP.clearanceM}m, comShift=${safetyP.comShiftM}m)`
-    );
-
-    const wp = new PhysicsWorld();
-    const ap = spawnCADBlueprintArena(wp, pFull);
-    ap.setEnemyDisabled(true);
-    const startY = ap.playerChassis.position.y;
-    let maxBounce = 0;
-    for (let i = 0; i < 60; i++) {
-      wp.step(1 / 60);
-      maxBounce = Math.max(maxBounce, Math.abs(ap.playerChassis.position.y - startY));
-    }
-    assert(
-      maxBounce < 0.025 && !Number.isNaN(ap.playerChassis.position.y),
-      `Upgraded preset [${presetId}] settles with minimal bounce (maxBounce=${maxBounce.toFixed(4)}m)`
-    );
-  }
 }
 
-console.log('\nALL 19 CORE 3D PHYSICS, LARGE VISION AI CAD, WEAPON SAFETY & ONLINE 1v1 PvP TESTS PASSED!');
+console.log('\nALL 18 CORE 3D PHYSICS, LARGE VISION AI CAD, WEAPON SAFETY & ONLINE 1v1 PvP TESTS PASSED!');
