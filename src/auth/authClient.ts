@@ -132,6 +132,7 @@ export async function logoutAccount(token: string | null): Promise<void> {
 }
 
 export async function fetchMasterMail(token: string): Promise<{
+  storageMode: 'postgres' | 'sqlite';
   pendingCount: number;
   pendingRequests: MasterMailItem[];
   approvedUsers: MasterMailItem[];
@@ -144,6 +145,7 @@ export async function fetchMasterMail(token: string): Promise<{
     throw new Error(await parseJsonError(res, `메일함 조회 실패 (${res.status})`));
   }
   const data = (await res.json()) as {
+    storageMode?: 'postgres' | 'sqlite';
     pendingCount?: number;
     pendingRequests?: MasterMailItem[];
     approvedUsers?: MasterMailItem[];
@@ -152,11 +154,49 @@ export async function fetchMasterMail(token: string): Promise<{
   const pendingRequests = Array.isArray(data.pendingRequests) ? data.pendingRequests : [];
   const approvedUsers = Array.isArray(data.approvedUsers) ? data.approvedUsers : [];
   return {
+    storageMode: data.storageMode === 'postgres' ? 'postgres' : 'sqlite',
     pendingCount: Number(data.pendingCount ?? pendingRequests.length),
     pendingRequests,
     approvedUsers,
     requests: Array.isArray(data.requests) ? data.requests : [...pendingRequests, ...approvedUsers],
   };
+}
+
+export async function exportUsersBackup(
+  token: string,
+  securityCode: string
+): Promise<{ exportedAt: number; storageMode: string; users: unknown[] }> {
+  const res = await fetch(`${LOCAL_VISION_SERVER_URL}/api/auth/admin/backup`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ securityCode: securityCode.trim() }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseJsonError(res, `백업 생성 실패 (${res.status})`));
+  }
+  return (await res.json()) as { exportedAt: number; storageMode: string; users: unknown[] };
+}
+
+export async function restoreUsersBackup(
+  token: string,
+  securityCode: string,
+  users: unknown[]
+): Promise<{ restoredCount: number; message: string }> {
+  const res = await fetch(`${LOCAL_VISION_SERVER_URL}/api/auth/admin/restore`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ securityCode: securityCode.trim(), users }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseJsonError(res, `백업 복원 실패 (${res.status})`));
+  }
+  return (await res.json()) as { restoredCount: number; message: string };
 }
 
 export async function verifyMasterSecurityCode(

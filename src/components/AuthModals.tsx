@@ -5,12 +5,15 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Database,
+  Download,
   KeyRound,
   Lock,
   Mail,
   RefreshCw,
   ShieldCheck,
   Trash2,
+  Upload,
   UserCog,
   UserPlus,
   Users,
@@ -19,10 +22,12 @@ import {
 import {
   AuthUser,
   decideSignupRequest,
+  exportUsersBackup,
   fetchMasterMail,
   loginAccount,
   MasterMailItem,
   registerAccount,
+  restoreUsersBackup,
   updateApprovedUser,
   verifyMasterSecurityCode,
 } from '../auth/authClient';
@@ -225,12 +230,16 @@ export const MasterMailModal: React.FC<MasterMailModalProps> = ({
   onPendingCountChange,
 }) => {
   const [activeSection, setActiveSection] = useState<'pending' | 'users'>('pending');
+  const [storageMode, setStorageMode] = useState<'postgres' | 'sqlite'>('sqlite');
   const [pendingRequests, setPendingRequests] = useState<MasterMailItem[]>([]);
   const [approvedUsers, setApprovedUsers] = useState<MasterMailItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [backupCodeOpen, setBackupCodeOpen] = useState<'backup' | 'restore' | null>(null);
+  const [backupCodeInput, setBackupCodeInput] = useState('');
+  const [pendingRestoreUsers, setPendingRestoreUsers] = useState<unknown[] | null>(null);
 
   // Collapsible per-user popup state (collapsed by default; click user row to expand!)
   const [expandedUserId, setExpandedUserId] = useState<string | null>(null);
@@ -249,6 +258,7 @@ export const MasterMailModal: React.FC<MasterMailModalProps> = ({
     setErrorMsg(null);
     try {
       const res = await fetchMasterMail(token);
+      setStorageMode(res.storageMode);
       setPendingRequests(res.pendingRequests);
       setApprovedUsers(res.approvedUsers);
       onPendingCountChange(res.pendingCount);
@@ -392,6 +402,57 @@ export const MasterMailModal: React.FC<MasterMailModalProps> = ({
     }
   };
 
+  const handleBackupConfirm = async () => {
+    setErrorMsg(null);
+    setFeedback(null);
+    const code = backupCodeInput.trim();
+    if (!code) {
+      setErrorMsg('보안 코드를 입력해 주세요.');
+      return;
+    }
+    try {
+      if (backupCodeOpen === 'backup') {
+        const data = await exportUsersBackup(token, code);
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `battlebot-users-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        setFeedback(`총 ${data.users.length}개 계정 백업 파일이 다운로드되었습니다.`);
+      } else if (backupCodeOpen === 'restore' && pendingRestoreUsers) {
+        const res = await restoreUsersBackup(token, code, pendingRestoreUsers);
+        setFeedback(res.message);
+        await loadMail();
+      }
+      setBackupCodeOpen(null);
+      setBackupCodeInput('');
+      setPendingRestoreUsers(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '백업/복원 처리에 실패했습니다.');
+    }
+  };
+
+  const handleRestoreFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as { users?: unknown[] };
+      if (!Array.isArray(parsed.users)) {
+        throw new Error('올바른 유저 백업 JSON 파일이 아닙니다.');
+      }
+      setPendingRestoreUsers(parsed.users);
+      setBackupCodeInput('');
+      setBackupCodeOpen('restore');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '백업 파일을 읽을 수 없습니다.');
+    }
+  };
+
   const formatTime = (ms: number) => {
     try {
       return new Date(ms).toLocaleString('ko-KR', {
@@ -421,10 +482,22 @@ export const MasterMailModal: React.FC<MasterMailModalProps> = ({
               <Mail className="w-4 h-4 text-pink-300" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-white flex items-center gap-2">
+              <h2 className="text-sm font-bold text-white flex items-center gap-2 flex-wrap">
                 마스터 메일함 · 유저 관리
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-pink-500/20 border border-pink-400/50 text-pink-300">
                   MASTER · SATO
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                    storageMode === 'postgres'
+                      ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-300'
+                      : 'bg-sky-950/80 border-sky-500/50 text-sky-300'
+                  }`}
+                >
+                  <Database className="w-3 h-3" />
+                  {storageMode === 'postgres'
+                    ? '영구 클라우드 DB (PostgreSQL)'
+                    : '로컬 영구 DB (SQLite WAL)'}
                 </span>
               </h2>
               <p className="text-[11px] text-slate-400">
@@ -732,6 +805,79 @@ export const MasterMailModal: React.FC<MasterMailModalProps> = ({
                 </div>
               );
             })
+          )}
+        </div>
+
+        {/* Footer: Persistent DB Backup / Restore (Master + Security Code Gated) */}
+        <div className="px-5 py-2.5 border-t border-slate-800 bg-slate-950/80 space-y-2 shrink-0">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[11px] text-slate-400">
+              {storageMode === 'postgres'
+                ? '모든 가입 계정과 승리수는 영구 PostgreSQL DB에 자동 저장됩니다.'
+                : '로컬 SQLite에 영구 저장 중 · 필요 시 JSON 백업/복원이 가능합니다.'}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setBackupCodeInput('');
+                  setBackupCodeOpen('backup');
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200 flex items-center gap-1 transition"
+              >
+                <Download className="w-3 h-3 text-emerald-400" />
+                계정 백업 (.json)
+              </button>
+              <label className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200 flex items-center gap-1 cursor-pointer transition">
+                <Upload className="w-3 h-3 text-sky-400" />
+                백업 복원
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={(e) => void handleRestoreFileChange(e)}
+                  className="hidden"
+                />
+              </label>
+            </div>
+          </div>
+
+          {backupCodeOpen && (
+            <div className="flex items-center gap-2 pt-1">
+              <input
+                type="password"
+                value={backupCodeInput}
+                onChange={(e) => setBackupCodeInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleBackupConfirm();
+                  }
+                }}
+                placeholder={
+                  backupCodeOpen === 'backup'
+                    ? '백업 다운로드용 마스터 보안 코드 입력...'
+                    : `복원(${pendingRestoreUsers?.length ?? 0}명)용 마스터 보안 코드 입력...`
+                }
+                className="flex-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-pink-500/50 text-xs text-white focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => void handleBackupConfirm()}
+                className="px-3 py-1.5 rounded-lg bg-pink-600 hover:bg-pink-500 text-white text-xs font-bold transition"
+              >
+                확인
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBackupCodeOpen(null);
+                  setPendingRestoreUsers(null);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold transition"
+              >
+                취소
+              </button>
+            </div>
           )}
         </div>
       </div>

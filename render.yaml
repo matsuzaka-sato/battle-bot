@@ -10,3 +10,13 @@ services:
         sync: false
       - key: GEMINI_MODEL
         value: gemini-3-flash-preview
+      - key: DATABASE_URL
+        fromDatabase:
+          name: battlebot-auth-db
+          property: connectionString
+
+databases:
+  - name: battlebot-auth-db
+    plan: free
+    databaseName: battlebot_auth
+    user: battlebot_user

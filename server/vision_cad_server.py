@@ -1575,16 +1575,44 @@ async def ws_lobby_chat(ws: WebSocket):
 
 # =============================================================================
 # ACCOUNT AUTHENTICATION & MASTER ADMIN APPROVAL MAILBOX SYSTEM
+# - Persistent Dual-Engine Storage:
+#     1) Cloud Permanent PostgreSQL whenever DATABASE_URL is set (Render / Neon / Supabase)
+#        -> survives every redeploy, code update, and server sleep/restart!
+#     2) Local Durable SQLite (WAL + FULL sync) when running locally without DATABASE_URL
 # - Passwords hashed with scrypt + per-user random salt (never stored in plaintext)
 # - Signups enter 'pending' state until Master account (SATO) approves in Mailbox
-# - Approved users can log in and automatically use their ID as nickname
-# - Rejected users cannot log in (and active sessions are revoked immediately)
+# - Approved users move to Users list; Rejected accounts are deleted immediately
+# - Master security code (elaina1017) required for user revoke / ID / password edits & DB backup/restore
 # =============================================================================
 AUTH_DB_PATH = Path(os.environ.get("AUTH_DB_PATH", str(SERVER_DIR / "data" / "auth.db")))
 AUTH_DB_LOCK = threading.Lock()
 MASTER_ACCOUNT_ID = "SATO"
 MASTER_ACCOUNT_PW = "baghasatang@"
 MASTER_SECURITY_CODE = "elaina1017"
+
+try:
+    import psycopg  # type: ignore
+    from psycopg.rows import dict_row  # type: ignore
+except Exception:
+    psycopg = None  # type: ignore
+    dict_row = None  # type: ignore
+
+
+def _get_database_url() -> str:
+    raw = os.environ.get("DATABASE_URL", "").strip()
+    if not raw and ENV_PATH.exists():
+        for line in ENV_PATH.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = line.strip()
+            if s.startswith("DATABASE_URL=") and not s.startswith("#"):
+                raw = s.split("=", 1)[1].strip().strip('"').strip("'")
+                break
+    if raw.startswith("postgres://"):
+        raw = "postgresql://" + raw[len("postgres://"):]
+    return raw
+
+
+AUTH_DATABASE_URL = _get_database_url()
+AUTH_STORAGE_MODE = "postgres" if (AUTH_DATABASE_URL and psycopg is not None) else "sqlite"
 
 
 def _hash_password(password: str, salt_hex: Optional[str] = None) -> Tuple[str, str]:
@@ -1608,78 +1636,140 @@ def _verify_password(password: str, salt_hex: str, expected_hash_hex: str) -> bo
         return False
 
 
-def _open_auth_db() -> sqlite3.Connection:
+def _open_auth_db():
+    global AUTH_STORAGE_MODE
+    if AUTH_STORAGE_MODE == "postgres" and psycopg is not None and AUTH_DATABASE_URL:
+        return psycopg.connect(
+            AUTH_DATABASE_URL,
+            row_factory=dict_row,
+            connect_timeout=10,
+        )
     AUTH_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(AUTH_DB_PATH), check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=FULL")
     return conn
 
 
+def _db_exec(conn: Any, sql: str, params: Tuple[Any, ...] = ()):
+    if AUTH_STORAGE_MODE == "postgres":
+        sql_pg = sql.replace("?", "%s")
+        return conn.execute(sql_pg, params)
+    return conn.execute(sql, params)
+
+
 def init_auth_db() -> None:
-    with AUTH_DB_LOCK:
-        conn = _open_auth_db()
+    global AUTH_STORAGE_MODE
+    last_err: Optional[Exception] = None
+    attempts = 3 if AUTH_STORAGE_MODE == "postgres" else 1
+
+    for attempt in range(attempts):
         try:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS users (
-                    user_id TEXT PRIMARY KEY COLLATE NOCASE,
-                    password_salt TEXT NOT NULL,
-                    password_hash TEXT NOT NULL,
-                    role TEXT NOT NULL DEFAULT 'user',
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    online_wins INTEGER NOT NULL DEFAULT 0,
-                    created_at REAL NOT NULL,
-                    decided_at REAL,
-                    decided_by TEXT
-                )
-                """
-            )
-            # Safe migration for existing auth.db without online_wins column
-            cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
-            if "online_wins" not in cols:
-                conn.execute("ALTER TABLE users ADD COLUMN online_wins INTEGER NOT NULL DEFAULT 0")
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS sessions (
-                    token TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL,
-                    created_at REAL NOT NULL
-                )
-                """
-            )
-            # Ensure Master account (SATO) always exists and is approved
-            row = conn.execute(
-                "SELECT user_id, password_salt, password_hash, role, status FROM users WHERE user_id = ? COLLATE NOCASE",
-                (MASTER_ACCOUNT_ID,),
-            ).fetchone()
-            now = time.time()
-            if row is None:
-                salt_hex, hash_hex = _hash_password(MASTER_ACCOUNT_PW)
-                conn.execute(
-                    """
-                    INSERT INTO users (user_id, password_salt, password_hash, role, status, created_at, decided_at, decided_by)
-                    VALUES (?, ?, ?, 'master', 'approved', ?, ?, 'SYSTEM')
-                    """,
-                    (MASTER_ACCOUNT_ID, salt_hex, hash_hex, now, now),
-                )
-            else:
-                if (
-                    row["role"] != "master"
-                    or row["status"] != "approved"
-                    or not _verify_password(MASTER_ACCOUNT_PW, row["password_salt"], row["password_hash"])
-                ):
-                    salt_hex, hash_hex = _hash_password(MASTER_ACCOUNT_PW)
-                    conn.execute(
+            with AUTH_DB_LOCK:
+                conn = _open_auth_db()
+                try:
+                    _db_exec(
+                        conn,
                         """
-                        UPDATE users
-                        SET user_id = ?, password_salt = ?, password_hash = ?, role = 'master', status = 'approved'
-                        WHERE user_id = ? COLLATE NOCASE
+                        CREATE TABLE IF NOT EXISTS users (
+                            user_id TEXT PRIMARY KEY,
+                            password_salt TEXT NOT NULL,
+                            password_hash TEXT NOT NULL,
+                            role TEXT NOT NULL DEFAULT 'user',
+                            status TEXT NOT NULL DEFAULT 'pending',
+                            online_wins INTEGER NOT NULL DEFAULT 0,
+                            created_at DOUBLE PRECISION NOT NULL,
+                            decided_at DOUBLE PRECISION,
+                            decided_by TEXT
+                        )
                         """,
-                        (MASTER_ACCOUNT_ID, salt_hex, hash_hex, MASTER_ACCOUNT_ID),
                     )
-            conn.commit()
-        finally:
-            conn.close()
+                    if AUTH_STORAGE_MODE == "sqlite":
+                        cols = {
+                            r["name"] for r in _db_exec(conn, "PRAGMA table_info(users)").fetchall()
+                        }
+                        if "online_wins" not in cols:
+                            _db_exec(
+                                conn,
+                                "ALTER TABLE users ADD COLUMN online_wins INTEGER NOT NULL DEFAULT 0",
+                            )
+                    else:
+                        _db_exec(
+                            conn,
+                            "ALTER TABLE users ADD COLUMN IF NOT EXISTS online_wins INTEGER NOT NULL DEFAULT 0",
+                        )
+
+                    _db_exec(
+                        conn,
+                        """
+                        CREATE TABLE IF NOT EXISTS sessions (
+                            token TEXT PRIMARY KEY,
+                            user_id TEXT NOT NULL,
+                            created_at DOUBLE PRECISION NOT NULL
+                        )
+                        """,
+                    )
+
+                    # Ensure Master account (SATO) always exists and is approved
+                    row = _db_exec(
+                        conn,
+                        "SELECT user_id, password_salt, password_hash, role, status FROM users WHERE LOWER(user_id) = LOWER(?)",
+                        (MASTER_ACCOUNT_ID,),
+                    ).fetchone()
+                    now = time.time()
+                    if row is None:
+                        salt_hex, hash_hex = _hash_password(MASTER_ACCOUNT_PW)
+                        _db_exec(
+                            conn,
+                            """
+                            INSERT INTO users (user_id, password_salt, password_hash, role, status, online_wins, created_at, decided_at, decided_by)
+                            VALUES (?, ?, ?, 'master', 'approved', 0, ?, ?, 'SYSTEM')
+                            """,
+                            (MASTER_ACCOUNT_ID, salt_hex, hash_hex, now, now),
+                        )
+                    else:
+                        if (
+                            row["role"] != "master"
+                            or row["status"] != "approved"
+                            or not _verify_password(
+                                MASTER_ACCOUNT_PW, row["password_salt"], row["password_hash"]
+                            )
+                        ):
+                            salt_hex, hash_hex = _hash_password(MASTER_ACCOUNT_PW)
+                            _db_exec(
+                                conn,
+                                """
+                                UPDATE users
+                                SET user_id = ?, password_salt = ?, password_hash = ?, role = 'master', status = 'approved'
+                                WHERE LOWER(user_id) = LOWER(?)
+                                """,
+                                (MASTER_ACCOUNT_ID, salt_hex, hash_hex, MASTER_ACCOUNT_ID),
+                            )
+                    conn.commit()
+                    print(
+                        f"[AuthDB] Ready (storageMode={AUTH_STORAGE_MODE})",
+                        flush=True,
+                    )
+                    return
+                finally:
+                    conn.close()
+        except Exception as exc:
+            last_err = exc
+            print(
+                f"[AuthDB] Init attempt {attempt + 1}/{attempts} failed ({AUTH_STORAGE_MODE}): {exc}",
+                flush=True,
+            )
+            time.sleep(1.0)
+
+    # Graceful fallback to SQLite if PostgreSQL was unreachable at boot
+    if AUTH_STORAGE_MODE == "postgres":
+        print(
+            f"[AuthDB] Falling back to local SQLite because PostgreSQL failed: {last_err}",
+            flush=True,
+        )
+        AUTH_STORAGE_MODE = "sqlite"
+        init_auth_db()
 
 
 init_auth_db()
@@ -1701,11 +1791,12 @@ def _get_session_user(token: Optional[str]) -> Optional[Dict[str, Any]]:
     with AUTH_DB_LOCK:
         conn = _open_auth_db()
         try:
-            row = conn.execute(
+            row = _db_exec(
+                conn,
                 """
                 SELECT u.user_id, u.role, u.status
                 FROM sessions s
-                JOIN users u ON u.user_id = s.user_id COLLATE NOCASE
+                JOIN users u ON LOWER(u.user_id) = LOWER(s.user_id)
                 WHERE s.token = ?
                 """,
                 (token,),
@@ -1722,9 +1813,10 @@ def _get_session_user(token: Optional[str]) -> Optional[Dict[str, Any]]:
             conn.close()
 
 
-def _count_pending_requests(conn: sqlite3.Connection) -> int:
-    row = conn.execute(
-        "SELECT COUNT(*) AS cnt FROM users WHERE role != 'master' AND status = 'pending'"
+def _count_pending_requests(conn: Any) -> int:
+    row = _db_exec(
+        conn,
+        "SELECT COUNT(*) AS cnt FROM users WHERE role != 'master' AND status = 'pending'",
     ).fetchone()
     return int(row["cnt"]) if row else 0
 
@@ -1736,15 +1828,17 @@ def record_online_win(user_id: str) -> Optional[int]:
     with AUTH_DB_LOCK:
         conn = _open_auth_db()
         try:
-            row = conn.execute(
-                "SELECT user_id, online_wins FROM users WHERE user_id = ? COLLATE NOCASE AND status = 'approved'",
+            row = _db_exec(
+                conn,
+                "SELECT user_id, online_wins FROM users WHERE LOWER(user_id) = LOWER(?) AND status = 'approved'",
                 (clean_id,),
             ).fetchone()
             if row is None:
                 return None
             new_wins = int(row["online_wins"] or 0) + 1
-            conn.execute(
-                "UPDATE users SET online_wins = ? WHERE user_id = ? COLLATE NOCASE",
+            _db_exec(
+                conn,
+                "UPDATE users SET online_wins = ? WHERE LOWER(user_id) = LOWER(?)",
                 (new_wins, row["user_id"]),
             )
             conn.commit()
@@ -1758,16 +1852,18 @@ async def get_users_leaderboard():
     with AUTH_DB_LOCK:
         conn = _open_auth_db()
         try:
-            rows = conn.execute(
+            rows = _db_exec(
+                conn,
                 """
                 SELECT user_id, role, online_wins, created_at
                 FROM users
                 WHERE status = 'approved'
                 ORDER BY online_wins DESC, created_at ASC
-                """
+                """,
             ).fetchall()
             return {
                 "ok": True,
+                "storageMode": AUTH_STORAGE_MODE,
                 "users": [
                     {
                         "id": r["user_id"],
@@ -1799,8 +1895,9 @@ async def auth_register(payload: Dict[str, Any] = Body(...)):
     with AUTH_DB_LOCK:
         conn = _open_auth_db()
         try:
-            existing = conn.execute(
-                "SELECT user_id, status FROM users WHERE user_id = ? COLLATE NOCASE",
+            existing = _db_exec(
+                conn,
+                "SELECT user_id, status FROM users WHERE LOWER(user_id) = LOWER(?)",
                 (raw_id,),
             ).fetchone()
             if existing is not None:
@@ -1817,10 +1914,11 @@ async def auth_register(payload: Dict[str, Any] = Body(...)):
                     )
                 raise HTTPException(status_code=409, detail="이미 사용 중인 ID입니다.")
 
-            conn.execute(
+            _db_exec(
+                conn,
                 """
-                INSERT INTO users (user_id, password_salt, password_hash, role, status, created_at)
-                VALUES (?, ?, ?, 'user', 'pending', ?)
+                INSERT INTO users (user_id, password_salt, password_hash, role, status, online_wins, created_at)
+                VALUES (?, ?, ?, 'user', 'pending', 0, ?)
                 """,
                 (raw_id, salt_hex, hash_hex, now),
             )
@@ -1846,8 +1944,9 @@ async def auth_login(payload: Dict[str, Any] = Body(...)):
     with AUTH_DB_LOCK:
         conn = _open_auth_db()
         try:
-            row = conn.execute(
-                "SELECT user_id, password_salt, password_hash, role, status FROM users WHERE user_id = ? COLLATE NOCASE",
+            row = _db_exec(
+                conn,
+                "SELECT user_id, password_salt, password_hash, role, status FROM users WHERE LOWER(user_id) = LOWER(?)",
                 (raw_id,),
             ).fetchone()
             if row is None or not _verify_password(raw_pw, row["password_salt"], row["password_hash"]):
@@ -1866,7 +1965,8 @@ async def auth_login(payload: Dict[str, Any] = Body(...)):
                 )
 
             token = secrets.token_urlsafe(32)
-            conn.execute(
+            _db_exec(
+                conn,
                 "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
                 (token, row["user_id"], time.time()),
             )
@@ -1882,6 +1982,7 @@ async def auth_login(payload: Dict[str, Any] = Body(...)):
                     "status": row["status"],
                 },
                 "pendingCount": pending_count,
+                "storageMode": AUTH_STORAGE_MODE,
             }
         finally:
             conn.close()
@@ -1901,7 +2002,12 @@ async def auth_me(authorization: Optional[str] = Header(default=None)):
                 pending_count = _count_pending_requests(conn)
             finally:
                 conn.close()
-    return {"ok": True, "user": user, "pendingCount": pending_count}
+    return {
+        "ok": True,
+        "user": user,
+        "pendingCount": pending_count,
+        "storageMode": AUTH_STORAGE_MODE,
+    }
 
 
 @app.post("/api/auth/logout")
@@ -1911,7 +2017,7 @@ async def auth_logout(authorization: Optional[str] = Header(default=None)):
         with AUTH_DB_LOCK:
             conn = _open_auth_db()
             try:
-                conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+                _db_exec(conn, "DELETE FROM sessions WHERE token = ?", (token,))
                 conn.commit()
             finally:
                 conn.close()
@@ -1928,24 +2034,26 @@ async def auth_admin_mail(authorization: Optional[str] = Header(default=None)):
     with AUTH_DB_LOCK:
         conn = _open_auth_db()
         try:
-            pending_rows = conn.execute(
+            pending_rows = _db_exec(
+                conn,
                 """
                 SELECT user_id, status, created_at, decided_at, decided_by, online_wins
                 FROM users
                 WHERE role != 'master' AND status = 'pending'
                 ORDER BY created_at DESC
-                """
+                """,
             ).fetchall()
-            approved_rows = conn.execute(
+            approved_rows = _db_exec(
+                conn,
                 """
                 SELECT user_id, status, created_at, decided_at, decided_by, online_wins
                 FROM users
                 WHERE role != 'master' AND status = 'approved'
                 ORDER BY online_wins DESC, created_at DESC
-                """
+                """,
             ).fetchall()
 
-            def fmt_row(r: sqlite3.Row) -> Dict[str, Any]:
+            def fmt_row(r: Any) -> Dict[str, Any]:
                 return {
                     "id": r["user_id"],
                     "status": r["status"],
@@ -1959,6 +2067,7 @@ async def auth_admin_mail(authorization: Optional[str] = Header(default=None)):
             approved_items = [fmt_row(r) for r in approved_rows]
             return {
                 "ok": True,
+                "storageMode": AUTH_STORAGE_MODE,
                 "pendingCount": len(pending_items),
                 "pendingRequests": pending_items,
                 "approvedUsers": approved_items,
@@ -2006,8 +2115,9 @@ async def auth_admin_decision(
     with AUTH_DB_LOCK:
         conn = _open_auth_db()
         try:
-            existing = conn.execute(
-                "SELECT user_id, status FROM users WHERE user_id = ? COLLATE NOCASE",
+            existing = _db_exec(
+                conn,
+                "SELECT user_id, status FROM users WHERE LOWER(user_id) = LOWER(?)",
                 (target_id,),
             ).fetchone()
             if existing is None:
@@ -2017,11 +2127,12 @@ async def auth_admin_decision(
             current_status = existing["status"]
 
             if decision == "approve":
-                conn.execute(
+                _db_exec(
+                    conn,
                     """
                     UPDATE users
                     SET status = 'approved', decided_at = ?, decided_by = ?
-                    WHERE user_id = ? COLLATE NOCASE
+                    WHERE LOWER(user_id) = LOWER(?)
                     """,
                     (now, user["id"], actual_id),
                 )
@@ -2037,7 +2148,6 @@ async def auth_admin_decision(
                 }
 
             # decision == "reject"
-            # If already an approved user, require Master security code!
             if current_status == "approved":
                 if not hmac.compare_digest(security_code, MASTER_SECURITY_CODE):
                     raise HTTPException(
@@ -2045,9 +2155,8 @@ async def auth_admin_decision(
                         detail="이미 허가된 유저를 비허가하려면 올바른 보안 코드를 입력해야 합니다.",
                     )
 
-            # Remove rejected account & revoke all sessions so it disappears cleanly and cannot log in
-            conn.execute("DELETE FROM sessions WHERE user_id = ? COLLATE NOCASE", (actual_id,))
-            conn.execute("DELETE FROM users WHERE user_id = ? COLLATE NOCASE", (actual_id,))
+            _db_exec(conn, "DELETE FROM sessions WHERE LOWER(user_id) = LOWER(?)", (actual_id,))
+            _db_exec(conn, "DELETE FROM users WHERE LOWER(user_id) = LOWER(?)", (actual_id,))
             pending_count = _count_pending_requests(conn)
             conn.commit()
             return {
@@ -2100,8 +2209,9 @@ async def auth_admin_update_user(
     with AUTH_DB_LOCK:
         conn = _open_auth_db()
         try:
-            existing = conn.execute(
-                "SELECT user_id, status FROM users WHERE user_id = ? COLLATE NOCASE",
+            existing = _db_exec(
+                conn,
+                "SELECT user_id, status FROM users WHERE LOWER(user_id) = LOWER(?)",
                 (target_id,),
             ).fetchone()
             if existing is None or existing["status"] != "approved":
@@ -2112,18 +2222,21 @@ async def auth_admin_update_user(
             changes: List[str] = []
 
             if new_user_id and new_user_id != actual_id:
-                dup = conn.execute(
-                    "SELECT user_id FROM users WHERE user_id = ? COLLATE NOCASE",
+                dup = _db_exec(
+                    conn,
+                    "SELECT user_id FROM users WHERE LOWER(user_id) = LOWER(?)",
                     (new_user_id,),
                 ).fetchone()
                 if dup is not None and dup["user_id"].lower() != actual_id.lower():
                     raise HTTPException(status_code=409, detail="이미 사용 중인 ID입니다.")
-                conn.execute(
-                    "UPDATE users SET user_id = ? WHERE user_id = ? COLLATE NOCASE",
+                _db_exec(
+                    conn,
+                    "UPDATE users SET user_id = ? WHERE LOWER(user_id) = LOWER(?)",
                     (new_user_id, actual_id),
                 )
-                conn.execute(
-                    "UPDATE sessions SET user_id = ? WHERE user_id = ? COLLATE NOCASE",
+                _db_exec(
+                    conn,
+                    "UPDATE sessions SET user_id = ? WHERE LOWER(user_id) = LOWER(?)",
                     (new_user_id, actual_id),
                 )
                 final_id = new_user_id
@@ -2131,12 +2244,12 @@ async def auth_admin_update_user(
 
             if new_password:
                 salt_hex, hash_hex = _hash_password(new_password)
-                conn.execute(
-                    "UPDATE users SET password_salt = ?, password_hash = ? WHERE user_id = ? COLLATE NOCASE",
+                _db_exec(
+                    conn,
+                    "UPDATE users SET password_salt = ?, password_hash = ? WHERE LOWER(user_id) = LOWER(?)",
                     (salt_hex, hash_hex, final_id),
                 )
-                # Invalidate old sessions when password changes
-                conn.execute("DELETE FROM sessions WHERE user_id = ? COLLATE NOCASE", (final_id,))
+                _db_exec(conn, "DELETE FROM sessions WHERE LOWER(user_id) = LOWER(?)", (final_id,))
                 changes.append("비밀번호 변경")
 
             conn.commit()
@@ -2148,6 +2261,147 @@ async def auth_admin_update_user(
             }
         finally:
             conn.close()
+
+
+@app.post("/api/auth/admin/backup")
+async def auth_admin_backup(
+    payload: Dict[str, Any] = Body(...),
+    authorization: Optional[str] = Header(default=None),
+):
+    token = _extract_bearer_token(authorization)
+    user = _get_session_user(token)
+    if not user or user["role"] != "master":
+        raise HTTPException(status_code=403, detail="마스터 계정만 백업할 수 있습니다.")
+    code = str(payload.get("securityCode") or "").strip()
+    if not hmac.compare_digest(code, MASTER_SECURITY_CODE):
+        raise HTTPException(status_code=403, detail="보안 코드가 올바르지 않습니다.")
+
+    with AUTH_DB_LOCK:
+        conn = _open_auth_db()
+        try:
+            rows = _db_exec(
+                conn,
+                """
+                SELECT user_id, password_salt, password_hash, role, status, online_wins, created_at, decided_at, decided_by
+                FROM users
+                ORDER BY created_at ASC
+                """,
+            ).fetchall()
+            exported = [
+                {
+                    "user_id": r["user_id"],
+                    "password_salt": r["password_salt"],
+                    "password_hash": r["password_hash"],
+                    "role": r["role"],
+                    "status": r["status"],
+                    "online_wins": int(r["online_wins"] or 0),
+                    "created_at": float(r["created_at"] or time.time()),
+                    "decided_at": float(r["decided_at"]) if r["decided_at"] is not None else None,
+                    "decided_by": r["decided_by"],
+                }
+                for r in rows
+            ]
+            return {
+                "ok": True,
+                "exportedAt": int(time.time() * 1000),
+                "storageMode": AUTH_STORAGE_MODE,
+                "users": exported,
+            }
+        finally:
+            conn.close()
+
+
+@app.post("/api/auth/admin/restore")
+async def auth_admin_restore(
+    payload: Dict[str, Any] = Body(...),
+    authorization: Optional[str] = Header(default=None),
+):
+    token = _extract_bearer_token(authorization)
+    user = _get_session_user(token)
+    if not user or user["role"] != "master":
+        raise HTTPException(status_code=403, detail="마스터 계정만 복원할 수 있습니다.")
+    code = str(payload.get("securityCode") or "").strip()
+    if not hmac.compare_digest(code, MASTER_SECURITY_CODE):
+        raise HTTPException(status_code=403, detail="보안 코드가 올바르지 않습니다.")
+
+    items = payload.get("users")
+    if not isinstance(items, list):
+        raise HTTPException(status_code=400, detail="올바른 백업 JSON 파일이 아닙니다.")
+
+    restored = 0
+    with AUTH_DB_LOCK:
+        conn = _open_auth_db()
+        try:
+            for u in items:
+                if not isinstance(u, dict):
+                    continue
+                uid = str(u.get("user_id") or "").strip()
+                salt = str(u.get("password_salt") or "").strip()
+                phash = str(u.get("password_hash") or "").strip()
+                if not uid or not salt or not phash:
+                    continue
+                role = "master" if uid.lower() == MASTER_ACCOUNT_ID.lower() else "user"
+                status = str(u.get("status") or "approved")
+                if status not in ("pending", "approved"):
+                    continue
+                wins = max(0, int(u.get("online_wins") or 0))
+                created_at = float(u.get("created_at") or time.time())
+                decided_at = float(u["decided_at"]) if u.get("decided_at") is not None else None
+                decided_by = str(u.get("decided_by") or "") or None
+
+                existing = _db_exec(
+                    conn,
+                    "SELECT user_id, online_wins FROM users WHERE LOWER(user_id) = LOWER(?)",
+                    (uid,),
+                ).fetchone()
+                if role == "master":
+                    # Preserve master credentials; only restore wins if higher
+                    if existing is not None and wins > int(existing["online_wins"] or 0):
+                        _db_exec(
+                            conn,
+                            "UPDATE users SET online_wins = ? WHERE LOWER(user_id) = LOWER(?)",
+                            (wins, existing["user_id"]),
+                        )
+                    continue
+
+                if existing is None:
+                    _db_exec(
+                        conn,
+                        """
+                        INSERT INTO users (user_id, password_salt, password_hash, role, status, online_wins, created_at, decided_at, decided_by)
+                        VALUES (?, ?, ?, 'user', ?, ?, ?, ?, ?)
+                        """,
+                        (uid, salt, phash, status, wins, created_at, decided_at, decided_by),
+                    )
+                    restored += 1
+                else:
+                    _db_exec(
+                        conn,
+                        """
+                        UPDATE users
+                        SET password_salt = ?, password_hash = ?, status = ?, online_wins = ?, decided_at = ?, decided_by = ?
+                        WHERE LOWER(user_id) = LOWER(?)
+                        """,
+                        (
+                            salt,
+                            phash,
+                            status,
+                            max(wins, int(existing["online_wins"] or 0)),
+                            decided_at,
+                            decided_by,
+                            existing["user_id"],
+                        ),
+                    )
+                    restored += 1
+            conn.commit()
+        finally:
+            conn.close()
+
+    return {
+        "ok": True,
+        "restoredCount": restored,
+        "message": f"백업에서 {restored}명의 유저 계정을 성공적으로 복원했습니다.",
+    }
 
 
 # =============================================================================
