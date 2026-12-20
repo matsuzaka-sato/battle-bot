@@ -14,11 +14,9 @@ import {
 } from './photoScratchSynthesizer';
 import { requestPureVisionBlueprint } from './localVisionClient';
 import {
-  parseVisionCADJson,
   VisionAIConfig,
   VisionFreeformResult,
 } from './visionAiAnalyzer';
-import upgradedPresetsRaw from './upgradedPresets.json';
 
 export function classifyStructuralCategory(
   id: string,
@@ -1473,24 +1471,6 @@ export async function analyzePhotoToCADBlueprint(
       pass1Report: pureRes.pass1Report,
       isCustomUpload: true,
     });
-  }
-
-  // === UPGRADED AI PRESETS (Generated from the new photorealistic photos!) ===
-  const presetKey = (options.id ?? '').replace(/^enemy-/, '');
-  const presetPayload = (upgradedPresetsRaw as Record<string, unknown>)[presetKey];
-  if (presetPayload && typeof presetPayload === 'object') {
-    const parsed = parseVisionCADJson(JSON.stringify(presetPayload), 'gemini-3-flash-preview');
-    if (parsed) {
-      return buildBlueprintFromVisionResult(parsed, imageUrl, {
-        id: options.id ?? presetKey,
-        name: options.name.trim() || parsed.robotName || presetKey,
-        modelLabel: 'gemini-3-flash-preview',
-        summaryPrefix: '[실사 기반 Vision AI 설계] ',
-        isCustomUpload: false,
-        accentIsEmissive: options.accentIsEmissive,
-        accentPlacement: options.accentPlacement,
-      });
-    }
   }
 
   // === BUILT-IN REFERENCE PRESETS (Precision 57~66 Part Hand-Tuned CAD Archetypes!) ===
