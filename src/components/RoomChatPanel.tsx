@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { MessageSquare, Send } from 'lucide-react';
 import { ChatMessage } from '../multiplayer/roomClient';
-import { isMasterNickname } from '../auth/authClient';
+import { isMasterNickname, MASTER_NEON_CLASS } from '../auth/authClient';
 
 interface RoomChatPanelProps {
   messages: ChatMessage[];
@@ -91,7 +91,7 @@ export const RoomChatPanel: React.FC<RoomChatPanelProps> = ({
                 <span
                   className={`font-bold mr-1.5 ${
                     isMaster
-                      ? 'text-pink-400'
+                      ? MASTER_NEON_CLASS
                       : m.senderRole === 'host'
                       ? 'text-sky-400'
                       : 'text-rose-400'

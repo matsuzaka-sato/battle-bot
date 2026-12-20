@@ -25,3 +25,25 @@ body,
   background: #334155;
   border-radius: 3px;
 }
+
+@keyframes masterNeonPulse {
+  0%,
+  100% {
+    text-shadow:
+      0 0 6px rgba(244, 114, 182, 0.95),
+      0 0 14px rgba(236, 72, 153, 0.8),
+      0 0 24px rgba(219, 39, 119, 0.55);
+  }
+  50% {
+    text-shadow:
+      0 0 10px rgba(251, 207, 232, 1),
+      0 0 22px rgba(244, 114, 182, 0.95),
+      0 0 36px rgba(236, 72, 153, 0.85);
+  }
+}
+
+.master-neon-text {
+  color: #f9a8d4 !important;
+  font-weight: 800;
+  animation: masterNeonPulse 2.2s ease-in-out infinite;
+}

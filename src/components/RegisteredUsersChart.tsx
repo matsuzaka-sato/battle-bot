@@ -4,6 +4,7 @@ import {
   fetchUsersLeaderboard,
   isMasterNickname,
   LeaderboardUser,
+  MASTER_NEON_CLASS,
 } from '../auth/authClient';
 
 interface RegisteredUsersChartProps {
@@ -113,7 +114,7 @@ export const RegisteredUsersChart: React.FC<RegisteredUsersChartProps> = ({
                     </span>
                     <span
                       className={`text-xs font-bold truncate ${
-                        isMaster ? 'text-pink-400' : isMe ? 'text-cyan-300' : 'text-slate-100'
+                        isMaster ? MASTER_NEON_CLASS : isMe ? 'text-cyan-300' : 'text-slate-100'
                       }`}
                     >
                       {u.id}

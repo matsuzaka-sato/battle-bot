@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Globe, MessageSquare, Send, Users } from 'lucide-react';
 import { LOCAL_VISION_SERVER_URL } from '../cad/localVisionClient';
-import { isMasterNickname } from '../auth/authClient';
+import { isMasterNickname, MASTER_NEON_CLASS } from '../auth/authClient';
 
 interface LobbyChatMessage {
   id: string;
@@ -227,7 +227,7 @@ export const GlobalLobbyChatPanel: React.FC<GlobalLobbyChatPanelProps> = ({ nick
               <div key={m.id} className="leading-relaxed flex items-baseline gap-2">
                 <span
                   className={`font-bold shrink-0 ${
-                    isMaster ? 'text-pink-400' : isMine ? 'text-cyan-300' : 'text-amber-300'
+                    isMaster ? MASTER_NEON_CLASS : isMine ? 'text-cyan-300' : 'text-amber-300'
                   }`}
                 >
                   {m.senderName}
@@ -245,7 +245,7 @@ export const GlobalLobbyChatPanel: React.FC<GlobalLobbyChatPanelProps> = ({ nick
         <span
           className={`text-[11px] font-semibold px-2 py-1 rounded-lg bg-slate-950 border shrink-0 max-w-28 truncate ${
             isMasterNickname(nickname)
-              ? 'text-pink-400 border-pink-500/50'
+              ? `${MASTER_NEON_CLASS} border-pink-500/60 shadow-[0_0_12px_rgba(236,72,153,0.45)]`
               : 'text-cyan-300 border-slate-800'
           }`}
         >

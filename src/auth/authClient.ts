@@ -31,6 +31,8 @@ export function isMasterNickname(name?: string | null, role?: string | null): bo
   return role === 'master' || (name ?? '').trim().toUpperCase() === 'SATO';
 }
 
+export const MASTER_NEON_CLASS = 'master-neon-text';
+
 export async function fetchUsersLeaderboard(): Promise<LeaderboardUser[]> {
   try {
     const res = await fetch(`${LOCAL_VISION_SERVER_URL}/api/users/leaderboard`);

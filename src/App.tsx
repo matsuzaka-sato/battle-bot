@@ -86,6 +86,7 @@ import {
   isMasterNickname,
   loadSavedAuthToken,
   logoutAccount,
+  MASTER_NEON_CLASS,
   saveAuthToken,
   saveUserGarageRobot,
 } from './auth/authClient';
@@ -1368,7 +1369,7 @@ export function App() {
               <span
                 className={`px-2.5 py-1 rounded-lg bg-slate-800 border text-xs font-mono font-bold flex items-center gap-1.5 ${
                   isMasterNickname(authUser.id, authUser.role)
-                    ? 'border-pink-500/60 text-pink-400'
+                    ? `border-pink-500/70 shadow-[0_0_12px_rgba(244,114,182,0.4)] ${MASTER_NEON_CLASS}`
                     : 'border-slate-700 text-cyan-300'
                 }`}
               >
@@ -3128,7 +3129,7 @@ export function App() {
                                     <span
                                       className={
                                         isMasterNickname(rm.hostName)
-                                          ? 'text-pink-400 font-bold'
+                                          ? `${MASTER_NEON_CLASS} font-bold`
                                           : 'text-white'
                                       }
                                     >
@@ -3299,7 +3300,7 @@ export function App() {
                         <div
                           className={`text-base font-bold truncate ${
                             isMasterNickname(pvpRoomState.host?.name)
-                              ? 'text-pink-400'
+                              ? MASTER_NEON_CLASS
                               : 'text-white'
                           }`}
                         >
@@ -3353,7 +3354,7 @@ export function App() {
                             <div
                               className={`text-base font-bold truncate ${
                                 isMasterNickname(pvpRoomState.guest.name)
-                                  ? 'text-pink-400'
+                                  ? MASTER_NEON_CLASS
                                   : 'text-white'
                               }`}
                             >
@@ -3583,7 +3584,7 @@ export function App() {
                           <div className="flex justify-between items-center text-xs font-black mb-1">
                             <span
                               className={`flex items-center gap-1.5 ${
-                                isMasterNickname(myName) ? 'text-pink-400' : 'text-cyan-400'
+                                isMasterNickname(myName) ? MASTER_NEON_CLASS : 'text-cyan-400'
                               }`}
                             >
                               {myName} · {myBp.name}
@@ -3627,7 +3628,7 @@ export function App() {
                             </span>
                             <span
                               className={`flex items-center gap-1.5 ${
-                                isMasterNickname(oppLabel) ? 'text-pink-400' : 'text-rose-400'
+                                isMasterNickname(oppLabel) ? MASTER_NEON_CLASS : 'text-rose-400'
                               }`}
                             >
                               <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300">

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Maximize2, MessageSquare, Minimize2, Send, ChevronDown } from 'lucide-react';
 import { ChatMessage } from '../multiplayer/roomClient';
-import { isMasterNickname } from '../auth/authClient';
+import { isMasterNickname, MASTER_NEON_CLASS } from '../auth/authClient';
 
 interface OnlineBattleChatWindowProps {
   messages: ChatMessage[];
@@ -92,7 +92,7 @@ export const OnlineBattleChatWindow: React.FC<OnlineBattleChatWindowProps> = ({
           >
             <span
               className={`font-bold mr-1.5 ${
-                isMasterNickname(latestMsg.senderName) ? 'text-pink-400' : 'text-sky-400'
+                isMasterNickname(latestMsg.senderName) ? MASTER_NEON_CLASS : 'text-sky-400'
               }`}
             >
               {latestMsg.senderName}:
@@ -200,7 +200,7 @@ export const OnlineBattleChatWindow: React.FC<OnlineBattleChatWindowProps> = ({
                 <span
                   className={`font-bold mr-1.5 ${
                     isMaster
-                      ? 'text-pink-400'
+                      ? MASTER_NEON_CLASS
                       : m.senderRole === 'host'
                       ? 'text-sky-400'
                       : 'text-rose-400'
