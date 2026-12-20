@@ -118,13 +118,34 @@ CRITICAL QUALITY & ENGINEERING RULES:
      * "cylinder" / "hex-prism": aligned along Y by default; rotate z by 1.5708 for horizontal X axles!
      * Other primitives: "chamfer-octa", "trapezoid-prism", "wedge", "truss-plate", "helical-coil", "capsule-tank", "tapered-cone", "torus-ring", "piston", "drum-tooth", "neon-strip", "vent-grille", "fin-blade", "gear-cog", "ribbed-armor", "armored-dome", "lattice-cage", "chain-belt".
 
-KINEMATIC WEAPON JOINTS ("weaponJoints[]"):
-- "parentId": "chassis" for root joints, OR another joint's "id" for 2-DOF chains (e.g. swinging arm + spinning saw tip!).
+KINEMATIC WEAPON JOINTS ("weaponJoints[]") & BODY-TO-WEAPON PROPORTION INFERENCE:
+- BEFORE writing "weaponJoints[]", measure the photo's exact body-to-weapon visual proportions and deduce the mechanism in "weaponProportionAnalysis":
+  * "weaponToBodyLengthRatio": ratio of weapon length/reach to chassisLength (e.g. 0.35 for compact drum, 0.75 for flipper/hammer, 1.05 for long spinner bar/hammersaw arm, 1.25 for 360° ring).
+  * "weaponToBodyWidthRatio": ratio of weapon span/width to chassisWidth (e.g. 0.15 for narrow vertical saw, 0.50 for flipper, 0.95 for wide horizontal bar, 1.25 for 360° ring).
+  * "mountLocation": "front-low" | "front-center" | "top-overhang-boom" | "top-rear-turret" | "perimeter-360" | "dual-side-pincer".
+  * "actuationType": "horizontal-spin" | "vertical-spin" | "ring-spin-360" | "upward-flipper" | "downward-hammer" | "hammersaw-2dof" | "crusher-jaw" | "linear-spear".
+- Match the inferred mechanism to EXACT joint kinematics:
+  * Horizontal Spinner ("horizontal-spin"): motion="spin", axis=[0, 1, 0], speed=42, blade size=[chassisWidth * weaponToBodyWidthRatio, 0.08, 0.22].
+  * Vertical Spinner / Drum / Saw ("vertical-spin"): motion="spin", axis=[1, 0, 0], speed=38, disc/cylinder oriented in YZ plane.
+  * 360° Ring / Shell ("ring-spin-360"): motion="spin", axis=[0, 1, 0], pivot=[0, 0.04, 0], outer ring radius > chassis diagonal.
+  * Flipper / Lifter ("upward-flipper"): motion="swing", axis=[1, 0, 0], limits=[0, 1.15], restAngle=0 (lip flush at floor y=-maxWheelRadius+0.05), strikeDir=1 (flips UP).
+  * Overhead Hammer / Axe ("downward-hammer"): motion="swing", axis=[1, 0, 0], limits=[-0.35, 1.85], restAngle=1.15 (cocked back), strikeDir=-1 (slams FORWARD-DOWN), speed=15.
+  * 2-DOF Hammersaw ("hammersaw-2dof"): Joint 1 parentId="chassis" motion="swing" arm + Joint 2 parentId=Joint1.id motion="spin" axis=[1,0,0] saw tip.
+  * Crusher / Dual Pincer ("crusher-jaw"): top beak motion="swing" axis=[1,0,0] strikeDir=-1, OR left/right jaws motion="swing" axis=[0,1,0] opposite strikeDir (+1/-1).
+  * Pneumatic Spear ("linear-spear"): motion="slide", axis=[0, 0, -1], limits=[0, 0.75], strikeDir=1.
+- "parentId": "chassis" for root joints, OR another joint's "id" for 2-DOF chains.
 - Each joint's "parts[]" coordinates are LOCAL relative to that joint's "pivot".
 
 RETURN STRICT VALID JSON ONLY:
 {
-  "engineeringAnalysis": "Concise Korean+English mechanical analysis of the photo's silhouette, armor panels, wheels, weapon mechanism, reach, and colors (6~10 lines).",
+  "engineeringAnalysis": "Concise Korean+English mechanical analysis of the photo's silhouette, body-to-weapon ratios, armor panels, wheels, weapon mechanism, reach, and colors (6~10 lines).",
+  "weaponProportionAnalysis": {
+    "weaponToBodyLengthRatio": 0.85,
+    "weaponToBodyWidthRatio": 0.45,
+    "mountLocation": "top-rear-turret",
+    "actuationType": "downward-hammer",
+    "rationale": "사진상 차체 길이 대비 약 85% 길이의 암이 상부 터렛에 장착되어 전방으로 내려치는 해머 구조"
+  },
   "robotName": "COOL UPPERCASE NAME",
   "notes": "한 줄 한국어 설계 요약",
   "primaryHex": "#rrggbb",

@@ -174,6 +174,13 @@ RETURN STRICT JSON ONLY:
   "chassisWidth": 1.65,
   "chassisHeight": 0.58,
   "chassisLength": 2.1,
+  "weaponProportionAnalysis": {
+    "weaponToBodyLengthRatio": 0.85,
+    "weaponToBodyWidthRatio": 0.45,
+    "mountLocation": "top-rear-turret",
+    "actuationType": "downward-hammer",
+    "rationale": "차체 길이·폭 대비 사진 속 무장의 비율과 작동 방식 분석"
+  },
   "analysisChecklist": [
     "① 차체 윤곽·비율: ...",
     "② 장갑·구조 특징: ...",
@@ -2001,6 +2008,142 @@ export function parseVisionCADJson(rawText: string, modelUsed: string): VisionFr
   wheels = whConn.wheels;
   totalConnectivityRepairs += whConn.repairs;
 
+function enforceWeaponProportionAndActuation(
+  weaponJoints: FreeformWeaponJointSpec[],
+  chassisWidth: number,
+  chassisLength: number,
+  rawProportion: unknown
+): { weaponJoints: FreeformWeaponJointSpec[]; proportionNote?: string } {
+  if (weaponJoints.length === 0) return { weaponJoints };
+
+  const prop =
+    rawProportion && typeof rawProportion === 'object'
+      ? (rawProportion as Record<string, unknown>)
+      : null;
+  const lenRatio = prop ? clampNum(prop.weaponToBodyLengthRatio, 0.2, 1.8, 0) : 0;
+  const widRatio = prop ? clampNum(prop.weaponToBodyWidthRatio, 0.1, 1.8, 0) : 0;
+  const actType = prop && typeof prop.actuationType === 'string' ? prop.actuationType : '';
+
+  // 1. Infer & fix joint axis / strikeDir from geometry & actuationType
+  let nextJoints: FreeformWeaponJointSpec[] = weaponJoints.map((j) => {
+    let nextAxis: [number, number, number] = [...j.axis];
+    let nextStrikeDir: 1 | -1 = j.strikeDir === -1 ? -1 : 1;
+    let nextLimits = j.limits;
+    let nextRest = j.restAngle ?? 0;
+
+    if (j.motion === 'spin') {
+      const hasBladeBar = j.parts.some(
+        (p) => p.primitive === 'blade' || (p.primitive === 'torus-ring' && Math.abs(j.pivot[2]) < 0.32)
+      );
+      const hasVerticalDisc = j.parts.some(
+        (p) =>
+          (p.primitive === 'toothed-disc' || p.primitive === 'cylinder') &&
+          p.size[0] < p.size[1] * 0.45
+      );
+      if (actType === 'horizontal-spin' || actType === 'ring-spin-360' || hasBladeBar) {
+        nextAxis = [0, 1, 0];
+      } else if (actType === 'vertical-spin' || hasVerticalDisc) {
+        nextAxis = [1, 0, 0];
+      }
+    } else if (j.motion === 'swing' && (!j.parentId || j.parentId === 'chassis')) {
+      const isLowFlipper =
+        actType === 'upward-flipper' || (j.pivot[1] <= 0.22 && nextRest <= 0.18 && (j.limits?.[1] ?? 0) > 0.4);
+      const isOverheadStrike =
+        actType === 'downward-hammer' ||
+        actType === 'hammersaw-2dof' ||
+        (j.pivot[1] > 0.24 && nextRest > 0.3);
+      if (isLowFlipper) {
+        nextStrikeDir = 1;
+        nextRest = 0;
+        if (!nextLimits || nextLimits[1] < 0.6) nextLimits = [0, 1.15];
+      } else if (isOverheadStrike) {
+        nextStrikeDir = -1;
+      }
+    }
+
+    return {
+      ...j,
+      axis: nextAxis,
+      strikeDir: nextStrikeDir,
+      limits: nextLimits,
+      restAngle: nextRest,
+    };
+  });
+
+  // 2. Enforce body-to-weapon proportional scale if photo analysis measured a larger weapon than generated
+  const rootIdx = nextJoints.findIndex((j) => !j.parentId || j.parentId === 'chassis');
+  if (rootIdx >= 0 && (lenRatio > 0 || widRatio > 0)) {
+    const rootJ = nextJoints[rootIdx];
+    let bMinX = Infinity;
+    let bMaxX = -Infinity;
+    let bMinZ = Infinity;
+    let bMaxZ = -Infinity;
+    const visitJoint = (j: FreeformWeaponJointSpec, offX: number, offZ: number) => {
+      for (const p of j.parts) {
+        const bb = measureBlockBounds(p);
+        bMinX = Math.min(bMinX, offX + bb.minX);
+        bMaxX = Math.max(bMaxX, offX + bb.maxX);
+        bMinZ = Math.min(bMinZ, offZ + bb.minZ);
+        bMaxZ = Math.max(bMaxZ, offZ + bb.maxZ);
+      }
+      for (const child of nextJoints) {
+        if (child.parentId === j.id) visitJoint(child, offX + child.pivot[0], offZ + child.pivot[2]);
+      }
+    };
+    visitJoint(rootJ, rootJ.pivot[0], rootJ.pivot[2]);
+
+    const curSpanZ = Number.isFinite(bMinZ) ? Math.max(0.15, bMaxZ - bMinZ) : 0.5;
+    const curSpanX = Number.isFinite(bMinX) ? Math.max(0.15, bMaxX - bMinX) : 0.5;
+    const targetZ = lenRatio > 0 ? chassisLength * lenRatio : curSpanZ;
+    const targetX = widRatio > 0 ? chassisWidth * widRatio : curSpanX;
+
+    let ratioScale = 1.0;
+    if (lenRatio > 0 && curSpanZ < targetZ * 0.72) {
+      ratioScale = Math.max(ratioScale, targetZ / curSpanZ);
+    }
+    if (widRatio > 0 && curSpanX < targetX * 0.72) {
+      ratioScale = Math.max(ratioScale, targetX / curSpanX);
+    }
+    ratioScale = clampNum(ratioScale, 1.0, 1.55, 1.0);
+
+    if (ratioScale > 1.04) {
+      const rootId = rootJ.id;
+      nextJoints = nextJoints.map((j) => {
+        const isRoot = j.id === rootId;
+        const isChildOfRoot = j.parentId === rootId;
+        if (!isRoot && !isChildOfRoot) return j;
+        return {
+          ...j,
+          pivot: isChildOfRoot
+            ? [
+                round3(j.pivot[0] * ratioScale),
+                round3(j.pivot[1] * ratioScale),
+                round3(j.pivot[2] * ratioScale),
+              ]
+            : j.pivot,
+          parts: j.parts.map((p) => scaleBlockUniform(p, ratioScale, 0, 0, 0, true)),
+        };
+      });
+    }
+  }
+
+  const proportionNote = prop
+    ? `📐 사진 비율·작동 해석: 길이비 ${lenRatio ? `${Math.round(lenRatio * 100)}%` : '자동'} · 폭비 ${
+        widRatio ? `${Math.round(widRatio * 100)}%` : '자동'
+      }${actType ? ` · 작동방식(${actType})` : ''}`
+    : undefined;
+
+  return { weaponJoints: nextJoints, proportionNote };
+}
+
+  const wpnPropRes = enforceWeaponProportionAndActuation(
+    weaponJoints,
+    chassisWidth,
+    chassisLength,
+    parsed.weaponProportionAnalysis
+  );
+  weaponJoints = wpnPropRes.weaponJoints;
+
   const wpnReachRes = validateAndFixWeaponReach(
     chassisBlocks,
     wheels,
@@ -2045,6 +2188,9 @@ export function parseVisionCADJson(rawText: string, modelUsed: string): VisionFr
         .slice(0, 6)
     : [];
 
+  if (wpnPropRes.proportionNote) {
+    checklist.push(wpnPropRes.proportionNote);
+  }
   const totalFloating =
     audit.floatingChassisCount +
     audit.floatingWheelCount +
