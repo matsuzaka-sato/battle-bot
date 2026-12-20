@@ -386,6 +386,8 @@ export function App() {
 
   // === Account Auth & Master Approval Mailbox State ===
   const [authToken, setAuthToken] = useState<string | null>(() => loadSavedAuthToken());
+  const authTokenRef = useRef<string | null>(authToken);
+  authTokenRef.current = authToken;
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | null>(null);
   const [masterMailOpen, setMasterMailOpen] = useState(false);
@@ -507,7 +509,17 @@ export function App() {
         setMasterPendingCount(res.pendingCount);
         setPvpNickname(res.user.id);
         const savedRobots = await fetchUserGarage(authToken);
-        if (!cancelled) setGarageRobots(savedRobots);
+        if (!cancelled) {
+          setGarageRobots(savedRobots);
+          if (savedRobots.length > 0) {
+            setBlueprint((prev) => {
+              if (!prev || !prev.recognitionReport?.isCustomUpload) {
+                return savedRobots[0].blueprint;
+              }
+              return prev;
+            });
+          }
+        }
       } else {
         saveAuthToken(null);
         setAuthToken(null);
@@ -542,6 +554,7 @@ export function App() {
 
   const handleLoginSuccess = (token: string, user: AuthUser, pendingCount: number) => {
     saveAuthToken(token);
+    authTokenRef.current = token;
     setAuthToken(token);
     setAuthUser(user);
     setMasterPendingCount(pendingCount);
@@ -549,6 +562,17 @@ export function App() {
     if (user.role === 'master') {
       setMasterMailOpen(true);
     }
+    void fetchUserGarage(token).then((savedRobots) => {
+      setGarageRobots(savedRobots);
+      if (savedRobots.length > 0) {
+        setBlueprint((prev) => {
+          if (!prev || !prev.recognitionReport?.isCustomUpload) {
+            return savedRobots[0].blueprint;
+          }
+          return prev;
+        });
+      }
+    });
   };
 
   const handleLogout = async () => {
@@ -1058,13 +1082,21 @@ export function App() {
       setExplodedFactor(0);
       setForgeStep(5);
       setWeaponTestActive(true);
-      // If logged in and garage has room (< 5) or same ID exists, auto-save to server garage!
-      if (authToken && authUser) {
+      // Use latest authTokenRef so even if user logged in mid-analysis it still saves to server DB!
+      const liveToken = authTokenRef.current;
+      if (liveToken) {
         try {
-          const updatedGarage = await saveUserGarageRobot(authToken, bp);
+          const updatedGarage = await saveUserGarageRobot(liveToken, bp);
           setGarageRobots(updatedGarage);
-        } catch {
-          // If 5/5 slots are already full, user can manually delete one and click "차고지에 저장"
+          setGarageSavedToast(true);
+          window.setTimeout(() => setGarageSavedToast(false), 2000);
+        } catch (saveErr) {
+          const msg =
+            saveErr instanceof Error
+              ? saveErr.message
+              : '차고지 자동 저장에 실패했습니다. 상단 [차고지에 저장] 버튼을 눌러 주세요.';
+          setGarageErrorToast(msg);
+          window.setTimeout(() => setGarageErrorToast(null), 4000);
         }
       }
     } catch (err) {
