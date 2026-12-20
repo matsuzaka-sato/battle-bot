@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Globe, MessageSquare, Send, Users } from 'lucide-react';
 import { LOCAL_VISION_SERVER_URL } from '../cad/localVisionClient';
+import { isMasterNickname } from '../auth/authClient';
 
 interface LobbyChatMessage {
   id: string;
@@ -217,11 +218,12 @@ export const GlobalLobbyChatPanel: React.FC<GlobalLobbyChatPanelProps> = ({ nick
               .toString()
               .padStart(2, '0')}`;
             const isMine = m.senderName === (nickname.trim() || '플레이어');
+            const isMaster = isMasterNickname(m.senderName);
             return (
               <div key={m.id} className="leading-relaxed flex items-baseline gap-2">
                 <span
                   className={`font-bold shrink-0 ${
-                    isMine ? 'text-cyan-300' : 'text-amber-300'
+                    isMaster ? 'text-pink-400' : isMine ? 'text-cyan-300' : 'text-amber-300'
                   }`}
                 >
                   {m.senderName}
@@ -236,7 +238,13 @@ export const GlobalLobbyChatPanel: React.FC<GlobalLobbyChatPanelProps> = ({ nick
 
       {/* Input */}
       <div className="p-2.5 border-t border-slate-800 bg-slate-900 flex items-center gap-2 shrink-0">
-        <span className="text-[11px] font-semibold text-cyan-300 px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 shrink-0 max-w-28 truncate">
+        <span
+          className={`text-[11px] font-semibold px-2 py-1 rounded-lg bg-slate-950 border shrink-0 max-w-28 truncate ${
+            isMasterNickname(nickname)
+              ? 'text-pink-400 border-pink-500/50'
+              : 'text-cyan-300 border-slate-800'
+          }`}
+        >
           {nickname.trim() || '플레이어'}
         </span>
         <input

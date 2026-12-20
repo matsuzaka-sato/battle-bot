@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Maximize2, MessageSquare, Minimize2, Send, ChevronDown } from 'lucide-react';
 import { ChatMessage } from '../multiplayer/roomClient';
+import { isMasterNickname } from '../auth/authClient';
 
 interface OnlineBattleChatWindowProps {
   messages: ChatMessage[];
@@ -82,7 +83,13 @@ export const OnlineBattleChatWindow: React.FC<OnlineBattleChatWindowProps> = ({
             onClick={() => setOpen(true)}
             className="max-w-72 px-3 py-1.5 rounded-xl bg-slate-950/90 border border-sky-500/60 text-left text-[11px] text-slate-200 shadow-xl backdrop-blur truncate hover:border-sky-400 transition"
           >
-            <span className="font-bold text-sky-400 mr-1.5">{latestMsg.senderName}:</span>
+            <span
+              className={`font-bold mr-1.5 ${
+                isMasterNickname(latestMsg.senderName) ? 'text-pink-400' : 'text-sky-400'
+              }`}
+            >
+              {latestMsg.senderName}:
+            </span>
             <span>{latestMsg.text}</span>
           </button>
         )}
@@ -180,11 +187,16 @@ export const OnlineBattleChatWindow: React.FC<OnlineBattleChatWindowProps> = ({
               .getMinutes()
               .toString()
               .padStart(2, '0')}`;
+            const isMaster = isMasterNickname(m.senderName);
             return (
               <div key={m.id} className="leading-snug">
                 <span
                   className={`font-bold mr-1.5 ${
-                    m.senderRole === 'host' ? 'text-sky-400' : 'text-rose-400'
+                    isMaster
+                      ? 'text-pink-400'
+                      : m.senderRole === 'host'
+                      ? 'text-sky-400'
+                      : 'text-rose-400'
                   }`}
                 >
                   {m.senderName}

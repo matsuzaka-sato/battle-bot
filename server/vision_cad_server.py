@@ -915,6 +915,7 @@ class BattleRoom:
     chat_history: List[Dict[str, Any]] = field(default_factory=list)
     rematch_votes: set = field(default_factory=set)
     lobby_votes: set = field(default_factory=set)
+    recorded_match_ids: set = field(default_factory=set)
 
     def public_summary(self) -> Dict[str, Any]:
         return {
@@ -1195,6 +1196,7 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
                 continue
             if (
                 raw_text.startswith('{"type":"arena_pose"')
+                or raw_text.startswith('{"type":"arena_combat"')
                 or raw_text.startswith('{"type":"arena_hud"')
                 or raw_text.startswith('{"type":"arena_snapshot"')
             ):
@@ -1384,13 +1386,31 @@ async def ws_battle_room(websocket: WebSocket, room_code: str):
                     await broadcast_room_state(room)
                 continue
 
+            if mtype == "match_result" and room.host is slot:
+                mid = int(msg.get("matchId") or 0)
+                winner_role = str(msg.get("winnerRole") or "")
+                if mid > 0 and mid not in room.recorded_match_ids and winner_role in ("host", "guest"):
+                    room.recorded_match_ids.add(mid)
+                    winner_slot = room.host if winner_role == "host" else room.guest
+                    if winner_slot and winner_slot.name:
+                        new_wins = record_online_win(winner_slot.name)
+                        if new_wins is not None:
+                            await broadcast_chat(
+                                room,
+                                "시스템",
+                                "system",
+                                f"🏆 {winner_slot.name}님의 온라인 승리 기록이 반영되었습니다! (통산 {new_wins}승)",
+                                is_system=True,
+                            )
+                continue
+
             # Fallback relay if JSON key order bypassed fast-path prefix check
             if mtype == "guest_input" and room.guest is slot:
                 if room.host:
                     await safe_ws_send_text(room.host.ws, raw_text)
                 continue
 
-            if mtype in ("arena_pose", "arena_hud", "arena_snapshot") and room.host is slot:
+            if mtype in ("arena_pose", "arena_combat", "arena_hud", "arena_snapshot") and room.host is slot:
                 if room.guest:
                     await safe_ws_send_text(room.guest.ws, raw_text)
                 continue
@@ -1563,7 +1583,7 @@ async def ws_lobby_chat(ws: WebSocket):
 AUTH_DB_PATH = Path(os.environ.get("AUTH_DB_PATH", str(SERVER_DIR / "data" / "auth.db")))
 AUTH_DB_LOCK = threading.Lock()
 MASTER_ACCOUNT_ID = "SATO"
-MASTER_ACCOUNT_PW = "baghasatnag@"
+MASTER_ACCOUNT_PW = "baghasatang@"
 
 
 def _hash_password(password: str, salt_hex: Optional[str] = None) -> Tuple[str, str]:
@@ -1606,12 +1626,17 @@ def init_auth_db() -> None:
                     password_hash TEXT NOT NULL,
                     role TEXT NOT NULL DEFAULT 'user',
                     status TEXT NOT NULL DEFAULT 'pending',
+                    online_wins INTEGER NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL,
                     decided_at REAL,
                     decided_by TEXT
                 )
                 """
             )
+            # Safe migration for existing auth.db without online_wins column
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+            if "online_wins" not in cols:
+                conn.execute("ALTER TABLE users ADD COLUMN online_wins INTEGER NOT NULL DEFAULT 0")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -1701,6 +1726,58 @@ def _count_pending_requests(conn: sqlite3.Connection) -> int:
         "SELECT COUNT(*) AS cnt FROM users WHERE role != 'master' AND status = 'pending'"
     ).fetchone()
     return int(row["cnt"]) if row else 0
+
+
+def record_online_win(user_id: str) -> Optional[int]:
+    clean_id = (user_id or "").strip()
+    if not clean_id:
+        return None
+    with AUTH_DB_LOCK:
+        conn = _open_auth_db()
+        try:
+            row = conn.execute(
+                "SELECT user_id, online_wins FROM users WHERE user_id = ? COLLATE NOCASE AND status = 'approved'",
+                (clean_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            new_wins = int(row["online_wins"] or 0) + 1
+            conn.execute(
+                "UPDATE users SET online_wins = ? WHERE user_id = ? COLLATE NOCASE",
+                (new_wins, row["user_id"]),
+            )
+            conn.commit()
+            return new_wins
+        finally:
+            conn.close()
+
+
+@app.get("/api/users/leaderboard")
+async def get_users_leaderboard():
+    with AUTH_DB_LOCK:
+        conn = _open_auth_db()
+        try:
+            rows = conn.execute(
+                """
+                SELECT user_id, role, online_wins, created_at
+                FROM users
+                WHERE status = 'approved'
+                ORDER BY online_wins DESC, created_at ASC
+                """
+            ).fetchall()
+            return {
+                "ok": True,
+                "users": [
+                    {
+                        "id": r["user_id"],
+                        "role": r["role"],
+                        "onlineWins": int(r["online_wins"] or 0),
+                    }
+                    for r in rows
+                ],
+            }
+        finally:
+            conn.close()
 
 
 @app.post("/api/auth/register")

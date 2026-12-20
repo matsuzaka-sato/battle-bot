@@ -77,10 +77,12 @@ import { OnlineBattleChatWindow } from './components/OnlineBattleChatWindow';
 import { GlobalLobbyChatPanel } from './components/GlobalLobbyChatPanel';
 import { RobotStatusHud } from './components/RobotStatusHud';
 import { AuthDialogModal, MasterMailModal } from './components/AuthModals';
+import { RegisteredUsersChart } from './components/RegisteredUsersChart';
 import {
   AuthUser,
   fetchCurrentUser,
   fetchMasterMail,
+  isMasterNickname,
   loadSavedAuthToken,
   logoutAccount,
   saveAuthToken,
@@ -385,6 +387,7 @@ export function App() {
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | null>(null);
   const [masterMailOpen, setMasterMailOpen] = useState(false);
   const [masterPendingCount, setMasterPendingCount] = useState(0);
+  const [leaderboardRefreshKey, setLeaderboardRefreshKey] = useState(0);
 
   // === Online 1v1 PvP Multiplayer State ===
   const roomClientRef = useRef<MultiplayerRoomClient | null>(null);
@@ -471,6 +474,14 @@ export function App() {
   const [pvpCodeCopied, setPvpCodeCopied] = useState(false);
   const [pvpTelemetry, setPvpTelemetry] =
     useState<ArenaBattleTelemetry>(INITIAL_ARENA_TELEMETRY);
+
+  // Refresh user leaderboard automatically right after an online match finishes
+  useEffect(() => {
+    if (pvpTelemetry.winner === 'player' || pvpTelemetry.winner === 'enemy') {
+      const t = window.setTimeout(() => setLeaderboardRefreshKey((k) => k + 1), 600);
+      return () => window.clearTimeout(t);
+    }
+  }, [pvpTelemetry.winner, pvpRoomState?.matchId]);
 
   // Clean up WebSocket on unmount
   useEffect(() => {
@@ -1185,9 +1196,15 @@ export function App() {
                   )}
                 </button>
               )}
-              <span className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-xs font-mono font-bold text-cyan-300 flex items-center gap-1.5">
+              <span
+                className={`px-2.5 py-1 rounded-lg bg-slate-800 border text-xs font-mono font-bold flex items-center gap-1.5 ${
+                  isMasterNickname(authUser.id, authUser.role)
+                    ? 'border-pink-500/60 text-pink-400'
+                    : 'border-slate-700 text-cyan-300'
+                }`}
+              >
                 {authUser.role === 'master' && (
-                  <span className="px-1 py-0.2 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[9px] font-black">
+                  <span className="px-1 py-0.2 rounded bg-pink-500/20 border border-pink-400/60 text-pink-300 text-[9px] font-black">
                     MASTER
                   </span>
                 )}
@@ -2781,19 +2798,20 @@ export function App() {
           {/* Case A: PvP Lobby (Not inside a room yet) */}
           {!pvpRoomState && (
             <div className="flex-1 overflow-y-auto p-6 bg-slate-950">
-              <div className="max-w-5xl mx-auto space-y-6">
-                <div className="space-y-1">
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-indigo-950/70 border border-indigo-700/60 text-indigo-300 text-[11px] font-semibold">
-                    <Globe className="w-3.5 h-3.5" />
-                    실시간 1:1 온라인 대전
+              <div className="max-w-7xl mx-auto grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+                <div className="xl:col-span-9 space-y-6 min-w-0">
+                  <div className="space-y-1">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-indigo-950/70 border border-indigo-700/60 text-indigo-300 text-[11px] font-semibold">
+                      <Globe className="w-3.5 h-3.5" />
+                      실시간 1:1 온라인 대전
+                    </div>
+                    <h2 className="text-2xl font-bold text-white">
+                      친구와 내 배틀로봇으로 맞붙어 보세요
+                    </h2>
+                    <p className="text-xs text-slate-400">
+                      방을 만들어 6자리 코드를 공유하거나, 아래 열린 대기방에 바로 입장할 수 있습니다. 방 안에서도 차고지에서 로봇과 무장을 자유롭게 바꿀 수 있어요.
+                    </p>
                   </div>
-                  <h2 className="text-2xl font-bold text-white">
-                    친구와 내 배틀로봇으로 맞붙어 보세요
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    방을 만들어 6자리 코드를 공유하거나, 아래 열린 대기방에 바로 입장할 수 있습니다. 방 안에서도 차고지에서 로봇과 무장을 자유롭게 바꿀 수 있어요.
-                  </p>
-                </div>
 
                 {pvpError && (
                   <div className="bg-rose-950/70 border border-rose-600/70 rounded-xl p-3 text-xs text-rose-200 font-semibold">
@@ -2937,8 +2955,17 @@ export function App() {
                                   <span className="font-mono font-bold text-sm text-indigo-300">
                                     {rm.roomCode}
                                   </span>
-                                  <span className="text-xs font-semibold text-white truncate">
-                                    {rm.hostName} · {rm.hostRobotName}
+                                  <span className="text-xs font-semibold truncate">
+                                    <span
+                                      className={
+                                        isMasterNickname(rm.hostName)
+                                          ? 'text-pink-400 font-bold'
+                                          : 'text-white'
+                                      }
+                                    >
+                                      {rm.hostName}
+                                    </span>
+                                    <span className="text-slate-400"> · {rm.hostRobotName}</span>
                                   </span>
                                 </div>
                                 <div className="text-[11px] text-slate-400 mt-0.5">
@@ -2966,6 +2993,15 @@ export function App() {
 
                 {/* Dedicated Global Online Lobby Chat (works immediately WITHOUT creating/joining a room!) */}
                 <GlobalLobbyChatPanel nickname={pvpNickname} />
+                </div>
+
+                {/* Right Column: Vertical Registered Users & Online Wins Chart */}
+                <div className="xl:col-span-3 xl:sticky xl:top-0">
+                  <RegisteredUsersChart
+                    currentUserId={authUser?.id ?? null}
+                    refreshSignal={leaderboardRefreshKey}
+                  />
+                </div>
               </div>
             </div>
           )}
@@ -3091,7 +3127,13 @@ export function App() {
                             {pvpRoomState.host?.ready ? '준비 완료' : '준비 대기'}
                           </span>
                         </div>
-                        <div className="text-base font-bold text-white truncate">
+                        <div
+                          className={`text-base font-bold truncate ${
+                            isMasterNickname(pvpRoomState.host?.name)
+                              ? 'text-pink-400'
+                              : 'text-white'
+                          }`}
+                        >
                           {pvpRoomState.host?.name ?? '연결 중...'}
                         </div>
                         {pvpRoomState.host?.blueprint && (
@@ -3139,7 +3181,13 @@ export function App() {
 
                         {pvpRoomState.guest ? (
                           <>
-                            <div className="text-base font-bold text-white truncate">
+                            <div
+                              className={`text-base font-bold truncate ${
+                                isMasterNickname(pvpRoomState.guest.name)
+                                  ? 'text-pink-400'
+                                  : 'text-white'
+                              }`}
+                            >
                               {pvpRoomState.guest.name}
                             </div>
                             {pvpRoomState.guest.blueprint && (
@@ -3310,11 +3358,16 @@ export function App() {
                     </div>
                   </div>
 
-                  {/* Right 5 Cols: Real-Time Room Chat */}
+                  {/* Right 5 Cols: Real-Time Room Chat + Registered Users Chart */}
                   <div className="lg:col-span-5 flex flex-col gap-3">
                     <RoomChatPanel
                       messages={pvpChatMessages}
                       onSend={(text) => roomClientRef.current?.sendChat(text)}
+                    />
+                    <RegisteredUsersChart
+                      currentUserId={authUser?.id ?? null}
+                      refreshSignal={leaderboardRefreshKey}
+                      compact
                     />
                     <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-3.5 text-[11px] text-slate-400 space-y-1.5">
                       <div className="font-bold text-slate-200">온라인 대전 조작 안내</div>
@@ -3359,7 +3412,11 @@ export function App() {
                         {/* My Robot */}
                         <div className="flex-1">
                           <div className="flex justify-between items-center text-xs font-black mb-1">
-                            <span className="text-cyan-400 flex items-center gap-1.5">
+                            <span
+                              className={`flex items-center gap-1.5 ${
+                                isMasterNickname(myName) ? 'text-pink-400' : 'text-cyan-400'
+                              }`}
+                            >
                               {myName} · {myBp.name}
                               <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-emerald-300">
                                 휠 {(pvpTelemetry.playerDamage?.wheelsIntact.filter(Boolean).length ?? 4)}/4
@@ -3399,7 +3456,11 @@ export function App() {
                             <span className="font-mono text-slate-300 text-[11px]">
                               잔존 {Math.max(0, 100 - (pvpTelemetry.enemyDamage?.destructionPct ?? 0)).toFixed(0)}%
                             </span>
-                            <span className="text-rose-400 flex items-center gap-1.5">
+                            <span
+                              className={`flex items-center gap-1.5 ${
+                                isMasterNickname(oppLabel) ? 'text-pink-400' : 'text-rose-400'
+                              }`}
+                            >
                               <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300">
                                 휠 {(pvpTelemetry.enemyDamage?.wheelsIntact.filter(Boolean).length ?? 4)}/4
                               </span>
@@ -3638,8 +3699,18 @@ export function App() {
                           {pvpRole === 'host' ? '방장' : '게스트'} · {pvpPingMs ?? '--'}ms
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-400 font-mono">
-                        방 {pvpRoomState.roomCode} · 매치 #{pvpRoomState.matchId}
+                      <div className="text-[11px] text-slate-400 font-mono flex items-center justify-between">
+                        <span>
+                          방 {pvpRoomState.roomCode} · 매치 #{pvpRoomState.matchId}
+                        </span>
+                        {pvpRole === 'host' && (pvpTelemetry.fairDelayMs ?? 0) > 0 && (
+                          <span
+                            title="게스트 평균 지연에 맞춘 공정 입력 동기화 (핑 튐 제외)"
+                            className="text-[10px] text-sky-300"
+                          >
+                            공정 동기화 +{pvpTelemetry.fairDelayMs}ms
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -4206,8 +4277,14 @@ export function App() {
       {masterMailOpen && authToken && authUser?.role === 'master' && (
         <MasterMailModal
           token={authToken}
-          onClose={() => setMasterMailOpen(false)}
-          onPendingCountChange={setMasterPendingCount}
+          onClose={() => {
+            setMasterMailOpen(false);
+            setLeaderboardRefreshKey((k) => k + 1);
+          }}
+          onPendingCountChange={(cnt) => {
+            setMasterPendingCount(cnt);
+            setLeaderboardRefreshKey((k) => k + 1);
+          }}
         />
       )}
     </div>

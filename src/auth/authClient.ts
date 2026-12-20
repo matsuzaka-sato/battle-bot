@@ -18,6 +18,27 @@ export interface MasterMailItem {
   decidedBy: string | null;
 }
 
+export interface LeaderboardUser {
+  id: string;
+  role: AuthUserRole;
+  onlineWins: number;
+}
+
+export function isMasterNickname(name?: string | null, role?: string | null): boolean {
+  return role === 'master' || (name ?? '').trim().toUpperCase() === 'SATO';
+}
+
+export async function fetchUsersLeaderboard(): Promise<LeaderboardUser[]> {
+  try {
+    const res = await fetch(`${LOCAL_VISION_SERVER_URL}/api/users/leaderboard`);
+    if (!res.ok) return [];
+    const data = (await res.json()) as { users?: LeaderboardUser[] };
+    return Array.isArray(data.users) ? data.users : [];
+  } catch {
+    return [];
+  }
+}
+
 const TOKEN_STORAGE_KEY = 'battlebot_auth_token_v1';
 
 export function loadSavedAuthToken(): string | null {

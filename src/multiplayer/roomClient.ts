@@ -52,6 +52,7 @@ export interface GuestInputPacket {
   left: number;
   right: number;
   weaponTriggerSeq: number;
+  pingMs?: number;
   activeKeys?: string[];
 }
 
@@ -79,6 +80,21 @@ export interface ArenaPosePacket {
   h: CompactRobotPose;
   /** Guest robot compact pose */
   g: CompactRobotPose;
+}
+
+export interface ArenaCombatPacket {
+  type: 'arena_combat';
+  matchId: number;
+  hDet: string[];
+  gDet: string[];
+  hHp: number;
+  hMaxHp: number;
+  gHp: number;
+  gMaxHp: number;
+  hWpnDead: boolean;
+  gWpnDead: boolean;
+  winner: MatchOutcome;
+  koReason: string;
 }
 
 export interface RobotHudSnapshot {
@@ -142,6 +158,7 @@ export interface RoomClientCallbacks {
   onRematch?: (matchId: number) => void;
   onGuestInput?: (packet: GuestInputPacket) => void;
   onArenaPose?: (pose: ArenaPosePacket) => void;
+  onArenaCombat?: (combat: ArenaCombatPacket) => void;
   onArenaHud?: (hud: ArenaHudPacket) => void;
   onArenaSnapshot?: (snapshot: ArenaSnapshotPacket) => void;
   onOpponentLeft?: (message: string) => void;
@@ -235,6 +252,10 @@ export class MultiplayerRoomClient {
         const t = msg.type;
         if (t === 'arena_pose') {
           this.callbacks.onArenaPose?.(msg as unknown as ArenaPosePacket);
+          return;
+        }
+        if (t === 'arena_combat') {
+          this.callbacks.onArenaCombat?.(msg as unknown as ArenaCombatPacket);
           return;
         }
         if (t === 'guest_input') {
@@ -394,9 +415,21 @@ export class MultiplayerRoomClient {
     return true;
   }
 
+  sendArenaCombat(combat: Omit<ArenaCombatPacket, 'type'>) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    // Priority-1 combat/detachment/damage packet — always sent immediately!
+    this.ws.send(JSON.stringify({ type: 'arena_combat', ...combat }));
+  }
+
   sendArenaHud(hud: Omit<ArenaHudPacket, 'type'>) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    // Low-priority log/telemetry channel: drop if socket buffer has ANY backlog (unless match ended)
+    if (hud.winner === 'none' && this.ws.bufferedAmount > 2048) return;
     this.ws.send(JSON.stringify({ type: 'arena_hud', ...hud }));
+  }
+
+  sendMatchResult(matchId: number, winnerRole: RoomRole) {
+    this.send({ type: 'match_result', matchId, winnerRole });
   }
 
   sendArenaSnapshot(snapshot: Omit<ArenaSnapshotPacket, 'type'>) {

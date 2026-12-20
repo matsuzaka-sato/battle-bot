@@ -21,6 +21,7 @@ import {
 } from '../cad/combatDamage';
 import { ConvexPolyhedronShape } from '../physics/core/Shape';
 import {
+  ArenaCombatPacket,
   ArenaHudPacket,
   ArenaPosePacket,
   ArenaSnapshotPacket,
@@ -55,6 +56,8 @@ export interface ArenaBattleTelemetry {
   activeKeys: string[];
   winner: MatchOutcome;
   recentImpacts: { time: string; label: string; impulse: number }[];
+  /** Smoothed fair input delay applied to Host to match Guest baseline one-way latency (ms) */
+  fairDelayMs?: number;
 }
 
 interface BattleArenaViewportProps {
@@ -295,10 +298,23 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     let latestPose: ArenaPosePacket | null = null;
     let latestPoseSeq = -1;
     let latestPoseRecvMs = 0;
+    let latestCombat: ArenaCombatPacket | null = null;
     let latestHud: ArenaHudPacket | null = null;
     let guestReconcilePending: ArenaPosePacket | null = null;
     let guestLocalWeaponDisabled = false;
     let guestLocalActuatorActiveUntil = 0;
+
+    // Spike-resistant fair input delay equalizer on Host:
+    // Matches Guest's smoothed baseline one-way latency (capped at 95ms) while ignoring ping spikes!
+    let hasGuestPingSample = false;
+    let guestBaselineOneWayMs = 0;
+    let hostMatchResultReported = false;
+    const hostDriveQueue: { executeAt: number; left: number; right: number }[] = [];
+    const hostWeaponQueue: number[] = [];
+    let lastQueuedHostLeft = 0;
+    let lastQueuedHostRight = 0;
+    let effectiveHostLeft = 0;
+    let effectiveHostRight = 0;
 
     if (multiplayerMode === 'guest') {
       triggerWeaponRef.current = () => {
@@ -308,6 +324,15 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         if (!guestLocalWeaponDisabled) {
           arena.triggerEnemyWeaponAction();
           guestLocalActuatorActiveUntil = performance.now() + 420;
+        }
+      };
+    } else if (multiplayerMode === 'host') {
+      triggerWeaponRef.current = () => {
+        const delay = guestBaselineOneWayMs;
+        if (delay >= 8) {
+          hostWeaponQueue.push(performance.now() + delay);
+        } else {
+          arena.triggerWeaponAction();
         }
       };
     } else {
@@ -321,6 +346,25 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           remoteGuestRight = Math.max(-1, Math.min(1, pkt.right));
           if (typeof pkt.inputSeq === 'number' && pkt.inputSeq > lastGuestInputSeq) {
             lastGuestInputSeq = pkt.inputSeq;
+          }
+          if (typeof pkt.pingMs === 'number' && Number.isFinite(pkt.pingMs) && pkt.pingMs > 0) {
+            // Compute Guest's baseline one-way delay while strictly filtering out sudden ping spikes!
+            const rawOneWay = Math.max(0, Math.min(120, pkt.pingMs * 0.5));
+            if (!hasGuestPingSample) {
+              guestBaselineOneWayMs = Math.min(95, rawOneWay);
+              hasGuestPingSample = true;
+            } else {
+              const delta = rawOneWay - guestBaselineOneWayMs;
+              if (delta > 20) {
+                // Spike rejection: never chase sudden latency spikes!
+                guestBaselineOneWayMs = Math.min(95, guestBaselineOneWayMs + 2.0);
+              } else {
+                guestBaselineOneWayMs = Math.max(
+                  0,
+                  Math.min(95, guestBaselineOneWayMs + delta * 0.08)
+                );
+              }
+            }
           }
           if (pkt.weaponTriggerSeq > lastHandledGuestTriggerSeq) {
             lastHandledGuestTriggerSeq = pkt.weaponTriggerSeq;
@@ -338,6 +382,10 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           latestPose = pose;
           latestPoseRecvMs = performance.now();
           guestReconcilePending = pose;
+        },
+        onArenaCombat: (combat: ArenaCombatPacket) => {
+          if (combat.matchId !== matchId) return;
+          latestCombat = combat;
         },
         onArenaHud: (hud: ArenaHudPacket) => {
           if (hud.matchId !== matchId) return;
@@ -710,7 +758,9 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     let snapshotSeq = 0;
     let lastSentGuestKeySig = '';
     let lastGuestKeepaliveMs = 0;
-    let lastBroadcastDetachCounter = -1;
+    let lastCombatDetachCounter = -1;
+    let lastCombatWinner: MatchOutcome = 'none';
+    let lastCombatWpnMask = 0;
     let lastBroadcastWinner: MatchOutcome = 'none';
     const guestMirroredDetachedP1 = new Set<string>();
     const guestMirroredDetachedP2 = new Set<string>();
@@ -807,24 +857,51 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           left,
           right,
           weaponTriggerSeq: guestWeaponTriggerSeq,
+          pingMs: roomClientRef.current.lastPingMs,
         },
         true
       );
     };
 
-    // Reusable 60Hz Authoritative Physics Step + 30Hz PvP Snapshot Broadcaster
+    // Reusable 60Hz Authoritative Physics Step + Priority-1 Pose/Combat + Priority-2 Low-Freq Logs
     // Driven by an UNTHROTTLED Blob Web Worker in 'host' mode so switching to the Guest tab NEVER freezes Host physics!
     let simTickCount = 0;
     const stepAuthoritativePhysics = (stepDt: number) => {
       const { left: localLeft, right: localRight } = computeLocalDrive();
-      arena.playerDrive.input.left = localLeft;
-      arena.playerDrive.input.right = localRight;
       if (multiplayerMode === 'host') {
+        const nowMs = performance.now();
+        // Queue Host drive changes with spike-filtered fair delay matching Guest's baseline one-way latency!
+        if (localLeft !== lastQueuedHostLeft || localRight !== lastQueuedHostRight) {
+          lastQueuedHostLeft = localLeft;
+          lastQueuedHostRight = localRight;
+          const delayMs = guestBaselineOneWayMs >= 8 ? guestBaselineOneWayMs : 0;
+          hostDriveQueue.push({
+            executeAt: nowMs + delayMs,
+            left: localLeft,
+            right: localRight,
+          });
+          if (hostDriveQueue.length > 32) hostDriveQueue.shift();
+        }
+        while (hostDriveQueue.length > 0 && hostDriveQueue[0].executeAt <= nowMs) {
+          const item = hostDriveQueue.shift()!;
+          effectiveHostLeft = item.left;
+          effectiveHostRight = item.right;
+        }
+        while (hostWeaponQueue.length > 0 && hostWeaponQueue[0] <= nowMs) {
+          hostWeaponQueue.shift();
+          arena.triggerWeaponAction();
+        }
+        arena.playerDrive.input.left = effectiveHostLeft;
+        arena.playerDrive.input.right = effectiveHostRight;
+
         if (matchWinner === 'none') {
           arena.setEnemyManualInput(remoteGuestLeft, remoteGuestRight);
         } else {
           arena.setEnemyManualInput(0, 0);
         }
+      } else {
+        arena.playerDrive.input.left = localLeft;
+        arena.playerDrive.input.right = localRight;
       }
 
       world.step(stepDt);
@@ -926,10 +1003,10 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         );
       }
 
-      // Broadcast ultra-compact (~320B) 30Hz Pose Packet (PLUS instant turnaround whenever Guest input changes!)
-      // and separate low-frequency (~5Hz or on-event) HUD/Damage packet -> ~90% less WebSocket bandwidth!
+      // === PRIORITY-1 REALTIME POSE & LOCALIZED DAMAGE/DETACHMENT vs PRIORITY-2 DEFERRED LOGS ===
       simTickCount++;
       if (multiplayerMode === 'host' && roomClientRef.current) {
+        // Priority 1A: Ultra-compact 30Hz Pose Packet (+ immediate turnaround on Guest input)
         if (simTickCount % 2 === 0 || guestInputDirty) {
           guestInputDirty = false;
           snapshotSeq++;
@@ -954,11 +1031,44 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           });
         }
 
-        const hudUrgent =
-          detachmentEventCounter !== lastBroadcastDetachCounter ||
-          matchWinner !== lastBroadcastWinner;
-        if (simTickCount % 12 === 0 || hudUrgent) {
-          lastBroadcastDetachCounter = detachmentEventCounter;
+        // Priority 1B: Instant ultra-lean combat damage/detachment/winner packet (ZERO heavy log strings!)
+        const wpnMask = (playerWeaponDisabled ? 1 : 0) | (enemyWeaponDisabled ? 2 : 0);
+        const combatUrgent =
+          detachmentEventCounter !== lastCombatDetachCounter ||
+          matchWinner !== lastCombatWinner ||
+          wpnMask !== lastCombatWpnMask;
+        if (combatUrgent) {
+          lastCombatDetachCounter = detachmentEventCounter;
+          lastCombatWinner = matchWinner;
+          lastCombatWpnMask = wpnMask;
+          roomClientRef.current.sendArenaCombat({
+            matchId,
+            hDet: builtPlayer.parts.filter((p) => p.detached).map((p) => p.id),
+            gDet: builtEnemy.parts.filter((p) => p.detached).map((p) => p.id),
+            hHp: Math.round(arena.playerChassis.hp),
+            hMaxHp: Math.round(arena.playerChassis.maxHp),
+            gHp: Math.round(arena.enemyChassis.hp),
+            gMaxHp: Math.round(arena.enemyChassis.maxHp),
+            hWpnDead: playerWeaponDisabled,
+            gWpnDead: enemyWeaponDisabled,
+            winner: matchWinner,
+            koReason,
+          });
+        }
+
+        // Record online victory on server once per match!
+        if (!hostMatchResultReported && (matchWinner === 'player' || matchWinner === 'enemy')) {
+          hostMatchResultReported = true;
+          roomClientRef.current.sendMatchResult(
+            matchId,
+            matchWinner === 'player' ? 'host' : 'guest'
+          );
+        }
+
+        // Priority 2: Deferred low-frequency (~2Hz = every 500ms) detailed HUD & combat logs
+        // Drops gracefully if socket buffer has backlog so logs NEVER delay steering or weapon hits!
+        const hudFinal = matchWinner !== lastBroadcastWinner;
+        if (simTickCount % 30 === 0 || hudFinal) {
           lastBroadcastWinner = matchWinner;
           const pDmgNet = builtPlayer.getDamageSummary();
           const eDmgNet = builtEnemy.getDamageSummary();
@@ -1039,6 +1149,7 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
                 left: localLeft,
                 right: localRight,
                 weaponTriggerSeq: guestWeaponTriggerSeq,
+                pingMs: roomClientRef.current.lastPingMs,
               },
               true
             );
@@ -1050,13 +1161,61 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
                 left: localLeft,
                 right: localRight,
                 weaponTriggerSeq: guestWeaponTriggerSeq,
+                pingMs: roomClientRef.current.lastPingMs,
               },
               false
             );
           }
         }
 
-        // 1. Apply HUD/Damage/Detachment updates from Host (5Hz or instant on detach/KO)
+        // 1A. Priority-1 Combat/Detachment/Outcome updates (instant localized part break-off without waiting for logs!)
+        const mirrorDetachedList = (ids: string[], target: 'player' | 'enemy') => {
+          const seen = target === 'player' ? guestMirroredDetachedP2 : guestMirroredDetachedP1;
+          const mesh = target === 'player' ? builtPlayer : builtEnemy;
+          for (const pid of ids) {
+            if (!seen.has(pid)) {
+              seen.add(pid);
+              const ev = mesh.detachPartById(pid);
+              if (ev) {
+                spawnDetachedDebris([ev], target);
+                for (let k = 0; k < 6; k++) {
+                  const m = new THREE.Mesh(sparkGeo, k % 2 === 0 ? sparkMatA : sparkMatB);
+                  m.position.copy(ev.worldPos);
+                  sparkGroup.add(m);
+                  sparks.push({
+                    mesh: m,
+                    vel: new THREE.Vector3(
+                      (Math.random() - 0.5) * 9,
+                      Math.random() * 6 + 2,
+                      (Math.random() - 0.5) * 9
+                    ),
+                    life: 0.4,
+                  });
+                }
+              }
+            }
+          }
+        };
+
+        if (latestCombat) {
+          mirrorDetachedList(latestCombat.gDet, 'player');
+          mirrorDetachedList(latestCombat.hDet, 'enemy');
+          if (latestCombat.gWpnDead && !guestLocalWeaponDisabled) {
+            guestLocalWeaponDisabled = true;
+            disableDestroyedWeaponPhysics('enemy');
+          }
+          if (latestCombat.winner !== 'none') {
+            matchWinner =
+              latestCombat.winner === 'player'
+                ? 'enemy'
+                : latestCombat.winner === 'enemy'
+                ? 'player'
+                : 'draw';
+            koReason = latestCombat.koReason;
+          }
+        }
+
+        // 1B. Priority-2 Deferred HUD/Damage/Logs updates (2Hz — OK if delayed!)
         const activeHud = latestHud;
         if (activeHud) {
           const myHud = activeHud.guest;
@@ -1071,62 +1230,18 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
             }
           }
 
-          for (const pid of myHud.detachedIds) {
-            if (!guestMirroredDetachedP2.has(pid)) {
-              guestMirroredDetachedP2.add(pid);
-              const ev = builtPlayer.detachPartById(pid);
-              if (ev) {
-                spawnDetachedDebris([ev], 'player');
-                for (let k = 0; k < 6; k++) {
-                  const m = new THREE.Mesh(sparkGeo, k % 2 === 0 ? sparkMatA : sparkMatB);
-                  m.position.copy(ev.worldPos);
-                  sparkGroup.add(m);
-                  sparks.push({
-                    mesh: m,
-                    vel: new THREE.Vector3(
-                      (Math.random() - 0.5) * 9,
-                      Math.random() * 6 + 2,
-                      (Math.random() - 0.5) * 9
-                    ),
-                    life: 0.4,
-                  });
-                }
-              }
-            }
-          }
-          for (const pid of oppHud.detachedIds) {
-            if (!guestMirroredDetachedP1.has(pid)) {
-              guestMirroredDetachedP1.add(pid);
-              const ev = builtEnemy.detachPartById(pid);
-              if (ev) {
-                spawnDetachedDebris([ev], 'enemy');
-                for (let k = 0; k < 6; k++) {
-                  const m = new THREE.Mesh(sparkGeo, k % 2 === 0 ? sparkMatA : sparkMatB);
-                  m.position.copy(ev.worldPos);
-                  sparkGroup.add(m);
-                  sparks.push({
-                    mesh: m,
-                    vel: new THREE.Vector3(
-                      (Math.random() - 0.5) * 9,
-                      Math.random() * 6 + 2,
-                      (Math.random() - 0.5) * 9
-                    ),
-                    life: 0.4,
-                  });
-                }
-              }
-            }
-          }
+          mirrorDetachedList(myHud.detachedIds, 'player');
+          mirrorDetachedList(oppHud.detachedIds, 'enemy');
 
-          matchWinner =
-            activeHud.winner === 'player'
-              ? 'enemy'
-              : activeHud.winner === 'enemy'
-              ? 'player'
-              : activeHud.winner === 'draw'
-              ? 'draw'
-              : 'none';
-          koReason = activeHud.koReason;
+          if (matchWinner === 'none' && activeHud.winner !== 'none') {
+            matchWinner =
+              activeHud.winner === 'player'
+                ? 'enemy'
+                : activeHud.winner === 'enemy'
+                ? 'player'
+                : 'draw';
+            koReason = activeHud.koReason;
+          }
         }
 
         // 2. Reconcile Guest's local predicted physics body against Host's newly arrived compact pose!
@@ -1567,6 +1682,7 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
             activeKeys: mergedKeys,
             winner: matchWinner,
             recentImpacts: [...recentImpacts],
+            fairDelayMs: multiplayerMode === 'host' ? Math.round(guestBaselineOneWayMs) : 0,
           });
         }
       }
