@@ -70,6 +70,7 @@ import {
   saveRobotToGarage,
 } from './cad/garageStorage';
 import { RoomChatPanel } from './components/RoomChatPanel';
+import { OnlineBattleChatWindow } from './components/OnlineBattleChatWindow';
 import { BlueprintDiagram2D } from './components/BlueprintDiagram2D';
 import { CADForgePreview3D, ForgeStep } from './components/CADForgePreview3D';
 import {
@@ -3150,9 +3151,16 @@ export function App() {
                         SPACE 무기작동!
                       </button>
                     </div>
+
+                    {/* Dedicated Floating Online Battle Chat Window (bottom-right of 3D arena) */}
+                    <OnlineBattleChatWindow
+                      messages={pvpChatMessages}
+                      onSend={(text) => roomClientRef.current?.sendChat(text)}
+                      roomCode={pvpRoomState.roomCode}
+                    />
                   </main>
 
-                  {/* Right Sidebar: Online Match Telemetry + Live Chat + Detached Parts Feed */}
+                  {/* Right Sidebar: Online Match Telemetry + Detached Parts Feed */}
                   <aside className="w-80 bg-slate-900 border-l border-slate-800 p-3 flex flex-col gap-3 shrink-0 overflow-y-auto">
                     <div className="bg-slate-950 border border-slate-800 p-2.5 rounded-xl space-y-1">
                       <div className="flex items-center justify-between text-xs font-bold text-slate-100">
@@ -3165,13 +3173,6 @@ export function App() {
                         방 {pvpRoomState.roomCode} · 매치 #{pvpRoomState.matchId}
                       </div>
                     </div>
-
-                    {/* Live In-Game Chat Panel */}
-                    <RoomChatPanel
-                      compact
-                      messages={pvpChatMessages}
-                      onSend={(text) => roomClientRef.current?.sendChat(text)}
-                    />
 
                     <div className="grid grid-cols-2 gap-2 text-xs font-mono">
                       <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
