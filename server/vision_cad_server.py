@@ -79,23 +79,37 @@ def read_env_config() -> Tuple[Optional[str], Optional[str], Optional[str]]:
 PASS1_ANALYSIS_PROMPT = """You are a senior BattleBots mechanical engineer.
 Carefully inspect the uploaded robot photo from scratch. Do NOT map it to any fixed preset!
 Write a thorough, concrete mechanical engineering analysis of ONLY what is actually visible in the photo:
-1. Overall silhouette & dimensions (width, height, length in meters; front slope, rear engine height, ground clearance).
-2. Chassis & armor breakdown (exact panel shapes, angles, wedges, pontoons, rollcage, vents, fins, colors & hex estimates, surface finish).
-3. Mobility system (exact count, position, diameter, width, and type of wheels/tracks/skid rollers).
-4. Weapon & secondary mechanisms (exact attachment pivot, kinematic degrees of freedom — e.g. swinging overhead arm + spinning saw tip, dual opposing pincer jaws, vertical drum, horizontal bar, lifter fork, flamethrower, custom multi-joint mechanism — exact shapes, tooth count, arm curve, reach).
-5. Color & accent map (exact primary, secondary, accent hex colors and where each color sits on the robot).
+1. Overall silhouette & Arena Heavyweight dimensions (width ~1.6-1.9m, height ~0.55-0.80m, length ~2.0-2.35m; front slope, rear height, ground clearance).
+2. Chassis & armor breakdown (exact panel shapes, angles, wedges, pontoons, rollcage, vents, fins, wheel guards, axle mounts, fasteners, colors & hex estimates, surface finish — aim for 40+ rich modular parts).
+3. Mobility system (exact count, position, diameter, width, axle attachment points connecting each wheel solidly into the chassis, and type of wheels/tracks/skid rollers).
+4. Weapon & secondary mechanisms (exact attachment pylon/turret anchored solidly onto the chassis, kinematic degrees of freedom, exact striking reach beyond the front/side hull so the weapon clearly contacts enemy robots before the chassis does, shapes, tooth count, arm curve).
+5. Structural connectivity check (confirm zero floating/disconnected blocks: every armor plate, fender, axle, weapon turret, and blade/tooth must physically join its parent structure).
+6. Color & accent map (exact primary, secondary, accent hex colors and where each color sits on the robot).
 
 Also include a concise 5-bullet Korean summary at the end starting with "KOREAN_CHECKLIST:".
-Be geometrically precise — Pass 2 will turn your exact analysis into a complete 3D CAD Blueprint JSON."""
+Be geometrically precise — Pass 2 will turn your exact analysis into a complete 40+ part 3D CAD Blueprint JSON."""
 
 
 PASS2_BLUEPRINT_PROMPT = """You are a master 3D CAD Blueprint Compiler for BattleBots.
 Using BOTH the photo AND the Pass 1 Mechanical Engineering Analysis below, generate a COMPLETE, ZERO-PRESET, HIGH-DETAIL 3D CAD Blueprint JSON!
 
-CRITICAL RULES:
-- DO NOT simplify into 5 boring boxes! Build a rich, sleek, realistic 35~65 part industrial BattleBot matching the photo's EXACT geometry, proportions, weapon, wheels, and colors!
-- Use "mirrorX": true on side parts (with x > 0) so left/right armor, pontoons, fenders, gears, shocks, forks, and accent strips are perfectly symmetric!
-- Prefer TRUE PARAMETRIC CAD PRIMITIVES wherever they give cleaner, more faithful shapes than boxes:
+CRITICAL ENGINEERING RULES (MANDATORY — EVERY ROBOT IS AUDITED BY A 3D CAD VALIDATOR!):
+1. MINIMUM 40+ REAL 3D PARTS:
+   - DO NOT simplify into 10-20 boring boxes! Build a rich, sleek, realistic 42~68 part industrial BattleBot matching the photo's EXACT geometry, proportions, weapon, wheels, and colors!
+   - Remember: a part with "mirrorX": true counts as 2 symmetric parts (left & right). Aim for 24~36 entries in "chassisBlocks" (yielding ~35~50 chassis parts after mirrorX) PLUS 4+ wheels PLUS 10~20 weapon parts -> 45~68 total parts!
+   - Include authentic BattleBot engineering details: main sculpted hull, lower skid plate, front sloped armor/wedge, left/right armored pontoons, wheel fenders/guards, heavy axle housings, suspension coils/struts, top deck plates, cooling louver vents, corner bumper gussets, rollcage/ribs, rear exhausts, and accent light strips.
+2. ZERO FLOATING / DISCONNECTED BLOCKS (100% STRUCTURAL CONNECTIVITY!):
+   - EVERY block in "chassisBlocks[]" MUST physically touch or slightly overlap (by 0.02~0.08m) the main hull or an adjacent connected block. NEVER place any block floating in mid-air!
+   - EVERY wheel in "wheels[]" MUST be physically bridged to the chassis side wall by an axle cylinder / suspension strut block.
+   - EVERY root weapon joint's "pivot" MUST sit directly on/inside a steel mounting turret, bulkhead, or forward boom attached to the chassis (NEVER floating in empty space!).
+   - EVERY part in "weaponJoints[].parts[]" MUST connect continuously back to the joint's local origin [0, 0, 0] (pivot hub -> arm/disc -> outer blades/teeth). NEVER leave teeth or heads floating detached from the arm or disc!
+3. COMBAT-EFFECTIVE WEAPON REACH & PROPORTION:
+   - The weapon MUST protrude cleanly BEYOND the chassis outer armor & front bumper so it strikes enemy robots BEFORE the chassis collides!
+   - Front spinners / drums / saws / lifters / spikes: weapon striking edge must extend at least +0.38m~0.65m ahead of the front chassis wall (to z <= -(chassisLength/2 + 0.38m))!
+   - Overhead hammers / hammersaws / crushers: swinging arm length must be >= 1.35m so at full downward swing the striking head reaches >= 0.45m past the front nose and down to enemy hull height (y ≈ 0.0~0.25m)!
+   - Full-body / ring spinners: outer teeth radius must exceed chassis & wheel outer radius by >= 0.22m!
+   - Weapon parts must stay above the arena floor (y > -maxWheelRadius + 0.05) at rest/spin so they do not dig into the floor.
+4. TRUE PARAMETRIC CAD PRIMITIVES (mix 10+ primitive types for crisp industrial realism):
   1. "extrude-polygon": custom 2D vertex polygon extruded in 3D with CNC bevels!
      Fields: "polygon2d": [[u0,v0],[u1,v1],...] (4~12 vertices in local meters, CCW),
              "polygonPlane": "yz" (u=-Z forward, v=+Y up -> BEST for custom side-profile chassis hull, sloped pontoons, custom blades/axes/beaks!) | "xz" (u=X, v=-Z -> BEST for top-view wedges/shields/wings!) | "xy" (u=X, v=Y),
@@ -112,18 +126,19 @@ CRITICAL RULES:
 COORDINATE SYSTEM (METERS — MATCH ARENA HEAVYWEIGHT SCALE STRICTLY!):
 - Front of robot faces -Z, Rear faces +Z, Up is +Y, Right is +X, Left is -X.
 - y = 0 is the MAIN WHEEL AXLE HEIGHT. The arena floor is at y = -maxWheelRadius.
-- Keep the lowest chassis skid plate at y = -maxWheelRadius + 0.08 (clears the floor cleanly!).
+- Keep the lowest chassis skid plate at y = -maxWheelRadius + 0.09 (clears the floor cleanly!).
 - REQUIRED FULL-SIZE ARENA SCALE (match our built-in robots so it NEVER looks small!):
-  * chassisWidth: 1.60~1.85m (x from -0.9 to +0.9; with outer wheels spanning x = ±1.05~1.20m -> total width ~2.35m)
-  * chassisLength: 2.05~2.30m (z from -1.15 to +1.15; with front wedge/weapon reaching z ≈ -1.5m)
-  * chassisHeight: 0.55~0.75m
+  * chassisWidth: 1.60~1.88m (x from -0.92 to +0.92; with outer wheels spanning x = ±1.05~1.22m -> total width ~2.35m)
+  * chassisLength: 2.05~2.32m (z from -1.16 to +1.16; with front wedge/weapon reaching z ≈ -1.55m~-1.75m)
+  * chassisHeight: 0.55~0.78m
   * Main combat wheels: radius 0.38~0.48m, width 0.28~0.38m
 - Every wheel in "wheels[]" is automatically grounded so its bottom touches the arena floor (y = -maxWheelRadius) regardless of its individual radius!
 
 KINEMATIC WEAPON JOINTS ("weaponJoints[]"):
 - Build EVERY moving mechanism in the photo with real joints!
 - "parentId": "chassis" for root joints, OR another joint's "id" for 2-DOF / 3-DOF compound chains!
-  (Example: Overhead Hammersaw -> Joint 1 id="arm" parentId="chassis" motion="swing" axis=[1,0,0] strikeDir=-1 limits=[-0.55,1.55] restAngle=0.7; Joint 2 id="saw" parentId="arm" motion="spin" pivot=[0,0.05,-1.45] axis=[1,0,0] speed=48 with a "toothed-disc" part!)
+  (Example: Overhead Hammersaw -> Joint 1 id="arm" parentId="chassis" motion="swing" axis=[1,0,0] strikeDir=-1 limits=[-0.55,1.55] restAngle=0.7; Joint 2 id="saw" parentId="arm" motion="spin" pivot=[0,0.05,-1.50] axis=[1,0,0] speed=48 with a "toothed-disc" part!)
+  (Example: Horizontal Spinner -> Joint 1 id="spinner" parentId="chassis" motion="spin" pivot=[0,0.04,-1.38] axis=[0,1,0] speed=58 with hex hub + long blade bar (length >= 1.5m) + tip teeth, mounted on a forward chassis boom!)
   (Example: Dual Pincers -> Left joint & Right joint both parentId="chassis" motion="swing" axis=[0,1,0] opposite strikeDir!)
   (Example: Multi-weapon -> Add 2+ independent joints!)
 - Each joint's "parts[]" coordinates are LOCAL relative to that joint's "pivot"!
@@ -136,14 +151,14 @@ RETURN STRICT VALID JSON ONLY (no markdown fences, no commentary):
   "secondaryHex": "#rrggbb",
   "accentHex": "#rrggbb",
   "finish": "brushed-gunmetal" | "matte-titanium" | "metallic-paint",
-  "chassisWidth": 1.65,
-  "chassisHeight": 0.58,
-  "chassisLength": 2.1,
+  "chassisWidth": 1.68,
+  "chassisHeight": 0.60,
+  "chassisLength": 2.12,
   "analysisChecklist": [
     "① 차체 윤곽·비율: ...",
     "② 장갑·구조 설계: ...",
     "③ 구동부·바퀴 설계: ...",
-    "④ 무기 관절 메커니즘: ...",
+    "④ 무기 관절·리치 설계: ...",
     "⑤ 재질·색상 포인트: ..."
   ],
   "chassisBlocks": [
@@ -163,7 +178,7 @@ RETURN STRICT VALID JSON ONLY (no markdown fences, no commentary):
     }
   ],
   "wheels": [
-    { "id": "w-r", "x": 0.96, "z": 0.45, "radius": 0.48, "width": 0.30, "kind": "combat-wheel", "rimHex": "#22c55e", "mirrorX": true }
+    { "id": "w-r", "x": 0.98, "z": 0.45, "radius": 0.46, "width": 0.30, "kind": "combat-wheel", "rimHex": "#22c55e", "mirrorX": true }
   ],
   "weaponJoints": [
     {

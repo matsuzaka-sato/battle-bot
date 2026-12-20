@@ -12,7 +12,100 @@ import {
   DifferentialDriveController,
   SpinWeaponController,
 } from '../physics/robot/BattleBotPhysics';
-import { RobotCADBlueprint } from './types';
+import { FreeformWeaponJointSpec, RobotCADBlueprint } from './types';
+import { measureBlockBounds } from './visionAiAnalyzer';
+
+function buildFreeformWeaponColliders(
+  joints: FreeformWeaponJointSpec[],
+  rootJ: FreeformWeaponJointSpec,
+  tag: string,
+  idPrefix: string,
+  fallbackColor: string,
+  wheelRadius: number
+) {
+  interface CandidateCollider {
+    id: string;
+    hx: number;
+    hy: number;
+    hz: number;
+    cx: number;
+    cy: number;
+    cz: number;
+    reachDist: number;
+    color: string;
+  }
+  const candidates: CandidateCollider[] = [];
+  // Ensure weapon colliders do not spawn buried beneath the steel floor (y = 0 in world => -(wheelRadius + pivotY) locally)
+  const minAllowedLocalY = -(wheelRadius + rootJ.pivot[1]) + 0.03;
+
+  const collect = (jSpec: FreeformWeaponJointSpec, offset: Vec3) => {
+    for (let i = 0; i < jSpec.parts.length; i++) {
+      const p = jSpec.parts[i];
+      const bb = measureBlockBounds(p);
+      const cx = offset.x + (bb.minX + bb.maxX) * 0.5;
+      let cy = offset.y + (bb.minY + bb.maxY) * 0.5;
+      const cz = offset.z + (bb.minZ + bb.maxZ) * 0.5;
+      const hx = Math.max(0.07, Math.min(0.95, (bb.maxX - bb.minX) * 0.5));
+      const hy = Math.max(0.07, Math.min(0.38, (bb.maxY - bb.minY) * 0.5));
+      const hz = Math.max(0.07, Math.min(1.15, (bb.maxZ - bb.minZ) * 0.5));
+      if (cy - hy < minAllowedLocalY) {
+        cy = minAllowedLocalY + hy;
+      }
+      candidates.push({
+        id: `${idPrefix}-${jSpec.id}-${i}`,
+        hx,
+        hy,
+        hz,
+        cx,
+        cy,
+        cz,
+        reachDist: Math.hypot(cx, cy, cz) + Math.max(hx, hy, hz),
+        color: p.hexColor,
+      });
+    }
+    for (const child of joints) {
+      if (child.parentId === jSpec.id) {
+        collect(
+          child,
+          new Vec3(offset.x + child.pivot[0], offset.y + child.pivot[1], offset.z + child.pivot[2])
+        );
+      }
+    }
+  };
+  collect(rootJ, Vec3.zero());
+
+  // Always keep the farthest-reaching striking parts (up to 6 colliders) so the physics hitbox matches the exact visual tip!
+  candidates.sort((a, b) => b.reachDist - a.reachDist);
+  const picked = candidates.slice(0, 6);
+  const perMass = picked.length > 0 ? Math.max(0.55, 4.6 / picked.length) : 4.6;
+
+  const colliders = picked.map((c) => ({
+    id: c.id,
+    shape: createBoxShape(c.hx, c.hy, c.hz),
+    localPosition: new Vec3(c.cx, c.cy, c.cz),
+    localOrientation: Quat.identity(),
+    mass: perMass,
+    friction: 0.3,
+    restitution: 0.48,
+    tag,
+    color: c.color,
+  }));
+
+  if (colliders.length === 0) {
+    colliders.push({
+      id: `${idPrefix}-default`,
+      shape: createBoxShape(0.24, 0.22, 0.52),
+      localPosition: new Vec3(0, 0, -0.52),
+      localOrientation: Quat.identity(),
+      mass: 5.5,
+      friction: 0.35,
+      restitution: 0.46,
+      tag,
+      color: fallbackColor,
+    });
+  }
+  return colliders;
+}
 
 export interface SpawnedCADArena {
   playerChassis: RigidBody;
@@ -208,70 +301,24 @@ export function spawnCADBlueprintArena(
     const joints = bp.freeformAssembly.weaponJoints;
     const rootJ = joints[0];
     weaponAnchor = new Vec3(rootJ.pivot[0], rootJ.pivot[1], rootJ.pivot[2]);
-
-    // Collect colliders from root joint + all chained child joints!
-    const ffColliders: {
-      id: string;
-      shape: ReturnType<typeof createBoxShape>;
-      localPosition: Vec3;
-      localOrientation: Quat;
-      mass: number;
-      friction: number;
-      restitution: number;
-      tag: string;
-      color: string;
-    }[] = [];
-
-    const addJointColliders = (jSpec: typeof rootJ, offset: Vec3) => {
-      const sampleStep = Math.max(1, Math.ceil(jSpec.parts.length / 5));
-      for (let i = 0; i < jSpec.parts.length; i += sampleStep) {
-        const p = jSpec.parts[i];
-        const hx = Math.max(0.06, Math.min(0.65, p.size[0] * 0.5));
-        const hy = Math.max(0.06, Math.min(0.65, p.size[1] * 0.5));
-        const hz = Math.max(0.06, Math.min(0.85, p.size[2] * 0.5));
-        ffColliders.push({
-          id: `pw-ff-${jSpec.id}-${i}`,
-          shape: createBoxShape(hx, hy, hz),
-          localPosition: new Vec3(
-            offset.x + p.position[0],
-            offset.y + p.position[1],
-            offset.z + p.position[2]
-          ),
-          localOrientation: Quat.identity(),
-          mass: 1.6,
-          friction: 0.35,
-          restitution: 0.42,
-          tag: 'player-weapon',
-          color: p.hexColor,
-        });
-      }
-      for (const child of joints) {
-        if (child.parentId === jSpec.id) {
-          addJointColliders(
-            child,
-            new Vec3(offset.x + child.pivot[0], offset.y + child.pivot[1], offset.z + child.pivot[2])
-          );
-        }
-      }
-    };
-    addJointColliders(rootJ, Vec3.zero());
-    if (ffColliders.length === 0) {
-      ffColliders.push({
-        id: 'pw-ff-default',
-        shape: createBoxShape(0.2, 0.2, 0.45),
-        localPosition: new Vec3(0, 0, -0.45),
-        localOrientation: Quat.identity(),
-        mass: 5.0,
-        friction: 0.35,
-        restitution: 0.42,
-        tag: 'player-weapon',
-        color: bp.palette.accent,
-      });
-    }
+    const ffColliders = buildFreeformWeaponColliders(
+      joints,
+      rootJ,
+      'player-weapon',
+      'pw-ff',
+      bp.palette.accent,
+      wr
+    );
 
     const axVec = new Vec3(rootJ.axis[0], rootJ.axis[1], rootJ.axis[2]);
     const jointAxis = axVec.lengthSq() > 0.01 ? axVec.normalize() : Vec3.unitX();
-    const initSpin = rootJ.motion === 'spin' ? jointAxis.scale(rootJ.speed || 38) : Vec3.zero();
+    const isYAxisSpin = rootJ.motion === 'spin' && Math.abs(jointAxis.y) >= 0.7;
+    const spinOmega =
+      rootJ.motion === 'spin'
+        ? (Math.sign(rootJ.speed || 1) || 1) * Math.max(isYAxisSpin ? 54 : 44, Math.abs(rootJ.speed || 46))
+        : 0;
+    const spinTorque = isYAxisSpin ? 580 : 320;
+    const initSpin = rootJ.motion === 'spin' ? jointAxis.scale(spinOmega) : Vec3.zero();
 
     playerWeaponBody = world.addBody(
       new RigidBody({
@@ -279,9 +326,9 @@ export function spawnCADBlueprintArena(
         label: `${bp.name} ${rootJ.name}`,
         position: playerChassis.position.add(weaponAnchor),
         angularVelocity: initSpin,
-        inertiaScale: rootJ.motion === 'spin' ? 1.4 : 1.0,
-        linearDamping: 0.06,
-        angularDamping: rootJ.motion === 'spin' ? 0.01 : 0.14,
+        inertiaScale: rootJ.motion === 'spin' ? (isYAxisSpin ? 2.6 : 1.8) : 1.0,
+        linearDamping: 0.05,
+        angularDamping: rootJ.motion === 'spin' ? 0.008 : 0.14,
         collisionGroup: GROUP_PLAYER,
         collisionMask: GROUP_ENV | GROUP_ENEMY,
         colliders: ffColliders,
@@ -298,16 +345,16 @@ export function spawnCADBlueprintArena(
         localAxisA: jointAxis,
         localAxisB: jointAxis,
         enableMotor: true,
-        motorSpeed: rootJ.speed || 38,
-        maxMotorTorque: 175,
+        motorSpeed: spinOmega,
+        maxMotorTorque: spinTorque,
       });
       world.addJoint(playerWeaponJoint);
       playerSpinner = new SpinWeaponController({
         chassis: playerChassis,
         weaponBody: playerWeaponBody,
         joint: playerWeaponJoint,
-        targetOmega: rootJ.speed || 38,
-        maxTorque: 175,
+        targetOmega: spinOmega,
+        maxTorque: spinTorque,
         gyroCoupling: 0.14,
       });
     } else {
@@ -1377,7 +1424,8 @@ export function spawnCADBlueprintArena(
       enemyBp.weaponType === 'flamethrower-wedge' ||
       enemyBp.weaponType === 'ramming-spike'
     ) {
-      const rootJ = enemyBp.freeformAssembly?.weaponJoints?.[0];
+      const eJoints = enemyBp.freeformAssembly?.weaponJoints;
+      const rootJ = eJoints?.[0];
       eAnchor = rootJ
         ? new Vec3(rootJ.pivot[0], rootJ.pivot[1], rootJ.pivot[2])
         : enemyBp.weaponType === 'lifter-arm' ||
@@ -1393,43 +1441,62 @@ export function spawnCADBlueprintArena(
         enemyBp.weaponType === 'hydraulic-crusher'
           ? 1.45 * ews
           : 0.95 * ews;
+      const eWeaponColliders =
+        eJoints && rootJ && enemyBp.weaponType === 'photo-custom-weapon'
+          ? buildFreeformWeaponColliders(
+              eJoints,
+              rootJ,
+              'enemy-weapon',
+              'ew-ff',
+              enemyBp.palette.accent,
+              ewr
+            )
+          : [
+              {
+                id: 'ew-articulated',
+                shape: createBoxShape(0.28 * ews, 0.24 * ews, 0.48 * ews),
+                localPosition: new Vec3(0, 0, -reach * 0.65),
+                localOrientation: Quat.identity(),
+                mass: 5.8,
+                friction: 0.35,
+                restitution: 0.42,
+                tag: 'enemy-weapon',
+                color: enemyBp.palette.accent,
+              },
+            ];
+      const jAxisRaw = rootJ
+        ? new Vec3(rootJ.axis[0], rootJ.axis[1], rootJ.axis[2])
+        : Vec3.unitX();
+      const jAxis = jAxisRaw.lengthSq() > 0.01 ? jAxisRaw.normalize() : Vec3.unitX();
+      const isEYSpin = isRootSpin && Math.abs(jAxis.y) >= 0.7;
+      const eSpinOmega = isRootSpin
+        ? (Math.sign(rootJ?.speed || 1) || 1) * Math.max(isEYSpin ? 54 : 44, Math.abs(rootJ?.speed || 46))
+        : 3.5;
+      const eSpinTorque = isEYSpin ? 580 : 320;
       enemyWeaponBody = world.addBody(
         new RigidBody({
           id: 'enemy-weapon',
           label: `${enemyBp.name} Weapon`,
           position: enemyChassis.position.add(facePlayerQuat.rotateVec3(eAnchor)),
           orientation: facePlayerQuat,
+          angularVelocity: isRootSpin ? facePlayerQuat.rotateVec3(jAxis.scale(eSpinOmega)) : Vec3.zero(),
+          inertiaScale: isRootSpin ? (isEYSpin ? 2.6 : 1.8) : 1.0,
           collisionGroup: GROUP_ENEMY,
           collisionMask: GROUP_ENV | GROUP_PLAYER,
-          colliders: [
-            {
-              id: 'ew-articulated',
-              shape: createBoxShape(0.28 * ews, 0.24 * ews, 0.48 * ews),
-              localPosition: new Vec3(0, 0, -reach * 0.65),
-              localOrientation: Quat.identity(),
-              mass: 5.8,
-              friction: 0.35,
-              restitution: 0.42,
-              tag: 'enemy-weapon',
-              color: enemyBp.palette.accent,
-            },
-          ],
+          colliders: eWeaponColliders,
         })
       );
-      const jAxis = rootJ
-        ? new Vec3(rootJ.axis[0], rootJ.axis[1], rootJ.axis[2]).normalize()
-        : Vec3.unitX();
       enemyWeaponJoint = new RevoluteJoint({
         id: 'joint-enemy-weapon',
         bodyA: enemyChassis,
         bodyB: enemyWeaponBody,
         localAnchorA: eAnchor,
         localAnchorB: Vec3.zero(),
-        localAxisA: jAxis.lengthSq() > 0.01 ? jAxis : Vec3.unitX(),
-        localAxisB: jAxis.lengthSq() > 0.01 ? jAxis : Vec3.unitX(),
+        localAxisA: jAxis,
+        localAxisB: jAxis,
         enableMotor: true,
-        motorSpeed: isRootSpin ? rootJ?.speed ?? 38 : 3.5,
-        maxMotorTorque: isRootSpin ? 160 : 260,
+        motorSpeed: eSpinOmega,
+        maxMotorTorque: isRootSpin ? eSpinTorque : 260,
         enableLimit: !isRootSpin,
         lowerAngle: rootJ?.limits ? rootJ.limits[0] : -0.55,
         upperAngle: rootJ?.limits ? rootJ.limits[1] : 1.55,
@@ -1439,8 +1506,8 @@ export function spawnCADBlueprintArena(
           chassis: enemyChassis,
           weaponBody: enemyWeaponBody,
           joint: enemyWeaponJoint,
-          targetOmega: rootJ?.speed ?? 38,
-          maxTorque: 160,
+          targetOmega: eSpinOmega,
+          maxTorque: eSpinTorque,
           gyroCoupling: 0.14,
         });
       }

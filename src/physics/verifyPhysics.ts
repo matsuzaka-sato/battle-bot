@@ -24,7 +24,7 @@ import {
 } from '../cad/photoToBlueprint';
 import { synthesizeScratchRobotFromImageData } from '../cad/photoScratchSynthesizer';
 import { decomposePhotoToFreeformAssembly } from '../cad/freeformPhotoDecomposer';
-import { parseVisionCADJson } from '../cad/visionAiAnalyzer';
+import { auditFreeformAssembly, parseVisionCADJson } from '../cad/visionAiAnalyzer';
 import {
   evaluateCombatImpactDamage,
   evaluateImmobilizationState,
@@ -1635,6 +1635,147 @@ console.log('=== BattleBot 3D Physics Engine Automated Verification ===\n');
     p2IdleDrift < 0.04 && p1Moved > 0.8 && p2Moved > 0.8 && guestFlipperPeakDeg > 35,
     `Online 1v1 PvP dual manual control verified (guestIdleDrift=${p2IdleDrift.toFixed(3)}m, hostMoved=${p1Moved.toFixed(2)}m, guestMoved=${p2Moved.toFixed(2)}m, guestFlipperPeak=${guestFlipperPeakDeg.toFixed(1)} deg)`
   );
+
+  // Test 15: AI Custom Robot Engineering Audit (40+ Parts, 0 Floating Blocks, Weapon Reach & Size)
+  console.log('\nTest 15: AI Custom Robot Engineering Audit (40+ Parts, Zero Floating Blocks, Weapon Reach & Size)');
+  // Deliberately defective AI payload: tiny size, only 6 parts, floating armor block, detached wheel, tucked short spinner, floating tooth!
+  const defectiveAiPayload = {
+    robotName: 'DEFECTIVE STRESS BOT',
+    primaryHex: '#334155',
+    secondaryHex: '#475569',
+    accentHex: '#ef4444',
+    finish: 'matte-titanium',
+    chassisWidth: 1.0,
+    chassisHeight: 0.35,
+    chassisLength: 1.1,
+    chassisBlocks: [
+      {
+        id: 'core-box',
+        name: '메인 몸체',
+        primitive: 'chamfer-octa',
+        position: [0, 0, 0],
+        size: [0.85, 0.34, 1.05],
+        hexColor: '#334155',
+      },
+      {
+        id: 'floating-fin',
+        name: '허공에 뜬 장갑판',
+        primitive: 'fin-blade',
+        position: [0, 0.62, 0.35], // Floating 0.4m above hull!
+        size: [0.12, 0.16, 0.35],
+        hexColor: '#ef4444',
+      },
+      {
+        id: 'floating-side',
+        name: '허공에 뜬 측면 포드',
+        primitive: 'trapezoid-prism',
+        position: [0.85, 0.05, 0], // Floating far to the right!
+        size: [0.18, 0.24, 0.55],
+        hexColor: '#475569',
+        mirrorX: true,
+      },
+    ],
+    wheels: [
+      { id: 'w-f', x: 0.78, z: -0.32, radius: 0.22, width: 0.16, kind: 'combat-wheel', mirrorX: true },
+      { id: 'w-r', x: 0.78, z: 0.32, radius: 0.22, width: 0.16, kind: 'combat-wheel', mirrorX: true },
+    ],
+    weaponJoints: [
+      {
+        id: 'short-spinner',
+        name: '짧은 수평 스피너',
+        parentId: 'chassis',
+        motion: 'spin',
+        pivot: [0, 0.02, -0.32], // Tucked INSIDE chassis!
+        axis: [0, 1, 0],
+        speed: 45,
+        parts: [
+          {
+            id: 'short-blade',
+            name: '짧은 블레이드',
+            primitive: 'blade',
+            position: [0, 0, 0],
+            size: [0.38, 0.05, 0.1], // Too short to reach enemy!
+            hexColor: '#ef4444',
+          },
+          {
+            id: 'floating-tooth',
+            name: '허공에 뜬 톱날',
+            primitive: 'drum-tooth',
+            position: [0.52, 0.15, 0], // Detached in mid-air!
+            size: [0.08, 0.08, 0.08],
+            hexColor: '#facc15',
+          },
+        ],
+      },
+    ],
+  };
+
+  const repaired = parseVisionCADJson(JSON.stringify(defectiveAiPayload), 'gemini-3-flash-preview');
+  assert(repaired !== null && repaired.engineeringAudit !== undefined, 'Defective AI JSON parsed & audited');
+  const aud = auditFreeformAssembly(repaired!);
+  assert(
+    aud.floatingChassisCount === 0 &&
+      aud.floatingWheelCount === 0 &&
+      aud.floatingJointPivotCount === 0 &&
+      aud.floatingWeaponPartCount === 0,
+    `ZERO floating blocks after auto-repair (chassis=${aud.floatingChassisCount}, wheel=${aud.floatingWheelCount}, pivot=${aud.floatingJointPivotCount}, weaponPart=${aud.floatingWeaponPartCount}, repairs=${repaired!.engineeringAudit!.connectivityRepairs})`
+  );
+  assert(
+    aud.totalParts >= 44 && aud.chassisParts + aud.weaponParts >= 40,
+    `Minimum 40+ CAD parts guaranteed (total=${aud.totalParts}: chassis=${aud.chassisParts}, wheels=${aud.wheelParts}, weapon=${aud.weaponParts})`
+  );
+  assert(
+    aud.sizeOk && aud.weaponReachOk && aud.weaponReachForwardM >= 0.34,
+    `Arena scale & combat weapon reach auto-corrected (size=${aud.overallWidthM}x${aud.overallLengthM}x${aud.overallHeightM}m, forwardReach=+${aud.weaponReachForwardM}m)`
+  );
+
+  // Also verify spawning the repaired custom AI robot in PhysicsWorld gives strong motor & forward-reaching weapon collider!
+  const repairedBpBase: Omit<RobotCADBlueprint, 'partsList'> = {
+    ...bpScratchBase,
+    id: 'repaired-ai-bot',
+    name: repaired!.robotName || 'REPAIRED BOT',
+    chassisStyle: 'photo-scratch',
+    weaponType: 'photo-custom-weapon',
+    chassisWidth: repaired!.chassisWidth,
+    chassisHeight: repaired!.chassisHeight,
+    chassisLength: repaired!.chassisLength,
+    wheelRadius: Math.max(...repaired!.wheels.map((w) => w.radius)),
+    wheelWidth: repaired!.wheels[0].width,
+    freeformAssembly: {
+      summary: repaired!.notes,
+      source: 'vision-ai-freeform',
+      chassisBlocks: repaired!.chassisBlocks,
+      wheels: repaired!.wheels,
+      weaponJoints: repaired!.weaponJoints,
+    },
+    scratchBlocks: repaired!.chassisBlocks,
+  };
+  const repairedBp: RobotCADBlueprint = {
+    ...repairedBpBase,
+    partsList: buildDetailedPartsList(repairedBpBase),
+  };
+  const wAud = new PhysicsWorld();
+  const arenaAud = spawnCADBlueprintArena(wAud, repairedBp);
+  // Horizontal spinner rotates 360° around Y -> measure actual swept front reach (pivotZ - maxHorizontalRadius)!
+  const maxSpinSweepR = Math.max(
+    ...arenaAud.playerWeaponBody.colliders.map((c) => {
+      const extX =
+        c.shape.kind === 'polyhedron'
+          ? Math.max(...c.shape.vertices.map((v) => Math.abs(v.x)))
+          : c.shape.radius;
+      const extZ =
+        c.shape.kind === 'polyhedron'
+          ? Math.max(...c.shape.vertices.map((v) => Math.abs(v.z)))
+          : c.shape.radius;
+      return Math.hypot(Math.abs(c.localPosition.x) + extX, Math.abs(c.localPosition.z) + extZ);
+    })
+  );
+  const wpnSweptFrontZ = arenaAud.playerWeaponJoint.localAnchorA.z - maxSpinSweepR;
+  const chassisFrontZ = -repairedBp.chassisLength * 0.5;
+  assert(
+    wpnSweptFrontZ < chassisFrontZ - 0.35 && arenaAud.playerWeaponJoint.maxMotorTorque >= 500,
+    `Spawned AI custom horizontal spinner physically sweeps past chassis nose (wpnSweptFrontZ=${wpnSweptFrontZ.toFixed(2)}m vs hullFrontZ=${chassisFrontZ.toFixed(2)}m, torque=${arenaAud.playerWeaponJoint.maxMotorTorque} N*m)`
+  );
 }
 
-console.log('\nALL 14 CORE 3D PHYSICS, LARGE VISION AI CAD & ONLINE 1v1 PvP TESTS PASSED!');
+console.log('\nALL 15 CORE 3D PHYSICS, LARGE VISION AI CAD & ONLINE 1v1 PvP TESTS PASSED!');
