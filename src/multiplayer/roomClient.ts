@@ -104,6 +104,8 @@ export interface RobotHudSnapshot {
   speed: number;
   weaponRpm: number;
   weaponEnergyJ: number;
+  weaponTipRpm?: number;
+  weaponTipEnergyJ?: number;
   damage: RobotDamageSummary | null;
   immob: ImmobilizationState | null;
 }
@@ -134,6 +136,8 @@ export interface RobotFrameSnapshot {
   speed: number;
   weaponRpm: number;
   weaponEnergyJ: number;
+  weaponTipRpm?: number;
+  weaponTipEnergyJ?: number;
   damage: RobotDamageSummary | null;
   immob: ImmobilizationState | null;
 }

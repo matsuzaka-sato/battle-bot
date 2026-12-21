@@ -2904,13 +2904,17 @@ export function App() {
               <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
                 <div className="text-[10px] text-slate-500">무기 회전수</div>
                 <div className="text-base font-bold text-red-400">
-                  {arenaTelemetry.weaponRpm.toFixed(0)} RPM
+                  {arenaTelemetry.weaponTipRpm !== undefined
+                    ? `${arenaTelemetry.weaponRpm.toFixed(0)} / ${arenaTelemetry.weaponTipRpm.toFixed(0)} RPM`
+                    : `${arenaTelemetry.weaponRpm.toFixed(0)} RPM`}
                 </div>
               </div>
               <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
                 <div className="text-[10px] text-slate-500">무기 회전 에너지</div>
                 <div className="text-base font-bold text-orange-300">
-                  {arenaTelemetry.weaponEnergyJ.toFixed(0)} J
+                  {arenaTelemetry.weaponTipEnergyJ !== undefined
+                    ? `${arenaTelemetry.weaponEnergyJ.toFixed(0)} / ${arenaTelemetry.weaponTipEnergyJ.toFixed(0)} J`
+                    : `${arenaTelemetry.weaponEnergyJ.toFixed(0)} J`}
                 </div>
               </div>
               <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
@@ -3924,7 +3928,17 @@ export function App() {
                       <div className="bg-slate-950 p-2 rounded-lg border border-slate-800">
                         <div className="text-[10px] text-slate-500">내 무기 회전수</div>
                         <div className="text-base font-bold text-red-400">
-                          {pvpTelemetry.weaponRpm.toFixed(0)} RPM
+                          {pvpTelemetry.weaponTipRpm !== undefined
+                            ? `${pvpTelemetry.weaponRpm.toFixed(0)} / ${pvpTelemetry.weaponTipRpm.toFixed(0)} RPM`
+                            : `${pvpTelemetry.weaponRpm.toFixed(0)} RPM`}
+                        </div>
+                      </div>
+                      <div className="bg-slate-950 p-2 rounded-lg border border-slate-800 col-span-2">
+                        <div className="text-[10px] text-slate-500">내 무기 회전 에너지</div>
+                        <div className="text-base font-bold text-orange-300">
+                          {pvpTelemetry.weaponTipEnergyJ !== undefined
+                            ? `${pvpTelemetry.weaponEnergyJ.toFixed(0)} / ${pvpTelemetry.weaponTipEnergyJ.toFixed(0)} J`
+                            : `${pvpTelemetry.weaponEnergyJ.toFixed(0)} J`}
                         </div>
                       </div>
                     </div>

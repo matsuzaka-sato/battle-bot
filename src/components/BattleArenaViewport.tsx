@@ -52,6 +52,8 @@ export interface ArenaBattleTelemetry {
   detachedLogs: DetachedLogEntry[];
   weaponRpm: number;
   weaponEnergyJ: number;
+  weaponTipRpm?: number;
+  weaponTipEnergyJ?: number;
   playerSpeed: number;
   activeKeys: string[];
   winner: MatchOutcome;
@@ -1088,6 +1090,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
               speed: r3(arena.playerChassis.linearVelocity.length()),
               weaponRpm: Math.round(arena.getWeaponActiveRpm()),
               weaponEnergyJ: Math.round(arena.getWeaponEnergyJ()),
+              weaponTipRpm: arena.getWeaponTipRpm(),
+              weaponTipEnergyJ: arena.getWeaponTipEnergyJ(),
               damage: pDmgNet,
               immob: playerImmob,
             },
@@ -1098,6 +1102,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
               speed: r3(arena.enemyChassis.linearVelocity.length()),
               weaponRpm: Math.round(arena.getEnemyWeaponActiveRpm()),
               weaponEnergyJ: Math.round(arena.getEnemyWeaponEnergyJ()),
+              weaponTipRpm: arena.getEnemyWeaponTipRpm(),
+              weaponTipEnergyJ: arena.getEnemyWeaponTipEnergyJ(),
               damage: eDmgNet,
               immob: enemyImmob,
             },
@@ -1661,6 +1667,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
             detachedLogs: flippedLogs,
             weaponRpm: Math.max(hudSrc.guest.weaponRpm, arena.getEnemyWeaponActiveRpm()),
             weaponEnergyJ: hudSrc.guest.weaponEnergyJ,
+            weaponTipRpm: hudSrc.guest.weaponTipRpm ?? arena.getEnemyWeaponTipRpm(),
+            weaponTipEnergyJ: hudSrc.guest.weaponTipEnergyJ ?? arena.getEnemyWeaponTipEnergyJ(),
             playerSpeed: arena.enemyChassis.linearVelocity.length(),
             activeKeys: mergedKeys,
             winner: matchWinner,
@@ -1685,6 +1693,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
             detachedLogs: [...detachedLogs],
             weaponRpm: arena.getWeaponActiveRpm(),
             weaponEnergyJ: arena.getWeaponEnergyJ(),
+            weaponTipRpm: arena.getWeaponTipRpm(),
+            weaponTipEnergyJ: arena.getWeaponTipEnergyJ(),
             playerSpeed: arena.playerChassis.linearVelocity.length(),
             activeKeys: mergedKeys,
             winner: matchWinner,
