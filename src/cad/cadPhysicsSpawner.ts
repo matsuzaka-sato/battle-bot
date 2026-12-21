@@ -1903,16 +1903,19 @@ export function spawnCADBlueprintArena(
   let enemyManualControl = false;
   let enemyManualLeft = 0;
   let enemyManualRight = 0;
+  let playerHammerDown = false;
+  let enemyHammerDown = false;
 
   // Enemy Weapon Action Handler (Online 1v1 PvP Guest Space Key / Button)
   const triggerEnemyWeaponAction = () => {
     const eType = enemyBp?.weaponType ?? 'horizontal-spinner';
-    if (
+    if (eType === 'overhead-hammer') {
+      enemyHammerDown = !enemyHammerDown;
+    } else if (
       eType === 'hammersaw' ||
       eType === 'articulated-spinner' ||
       eType === 'photo-custom-weapon' ||
       eType === 'pneumatic-flipper' ||
-      eType === 'overhead-hammer' ||
       eType === 'hydraulic-crusher' ||
       eType === 'lifter-arm' ||
       eType === 'flamethrower-wedge' ||
@@ -1930,12 +1933,13 @@ export function spawnCADBlueprintArena(
 
   // Weapon Action Handler (Space Key / Button) — 100% REAL 3D SAT Collision & Joint Torque (ZERO fake distance impulse!)
   const triggerWeaponAction = () => {
-    if (
+    if (bp.weaponType === 'overhead-hammer') {
+      playerHammerDown = !playerHammerDown;
+    } else if (
       bp.weaponType === 'hammersaw' ||
       bp.weaponType === 'articulated-spinner' ||
       bp.weaponType === 'photo-custom-weapon' ||
       bp.weaponType === 'pneumatic-flipper' ||
-      bp.weaponType === 'overhead-hammer' ||
       bp.weaponType === 'hydraulic-crusher' ||
       bp.weaponType === 'lifter-arm' ||
       bp.weaponType === 'flamethrower-wedge' ||
@@ -2020,13 +2024,12 @@ export function spawnCADBlueprintArena(
         playerWeaponJoint.maxMotorTorque = 240;
       }
     } else if (bp.weaponType === 'overhead-hammer') {
-      if (actuatorTimer > 0) {
-        actuatorTimer -= dt;
-        playerWeaponJoint.motorSpeed = -21; // Heavy high-torque downward hammer smash!
+      if (playerHammerDown) {
+        playerWeaponJoint.motorSpeed = -21; // Heavy high-torque downward hammer smash & hold down!
         playerWeaponJoint.maxMotorTorque = 2600;
       } else {
-        playerWeaponJoint.motorSpeed = 5.5; // Cock back up
-        playerWeaponJoint.maxMotorTorque = 260;
+        playerWeaponJoint.motorSpeed = 6.5; // Raise hammer back up on next Space press!
+        playerWeaponJoint.maxMotorTorque = 360;
       }
     }
 
@@ -2097,13 +2100,12 @@ export function spawnCADBlueprintArena(
             enemyWeaponJoint.maxMotorTorque = 240;
           }
         } else if (eType === 'overhead-hammer') {
-          if (enemyActuatorTimer > 0) {
-            enemyActuatorTimer -= dt;
+          if (enemyHammerDown) {
             enemyWeaponJoint.motorSpeed = -21;
             enemyWeaponJoint.maxMotorTorque = 2600;
           } else {
-            enemyWeaponJoint.motorSpeed = 5.5;
-            enemyWeaponJoint.maxMotorTorque = 260;
+            enemyWeaponJoint.motorSpeed = 6.5;
+            enemyWeaponJoint.maxMotorTorque = 360;
           }
         }
 
