@@ -507,9 +507,28 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     const sparkGroup = new THREE.Group();
     scene.add(sparkGroup);
     const sparks: SparkParticle[] = [];
-    const sparkGeo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+    const sparkGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
     const sparkMatA = new THREE.MeshBasicMaterial({ color: '#fde047' });
     const sparkMatB = new THREE.MeshBasicMaterial({ color: '#f97316' });
+    const sparkMatC = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+
+    // Impact Shockwave Rings + Dynamic Impact Flash PointLight
+    const shockGroup = new THREE.Group();
+    scene.add(shockGroup);
+    const shockGeo = new THREE.RingGeometry(0.18, 0.42, 24);
+    const shockMat = new THREE.MeshBasicMaterial({
+      color: '#fb923c',
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const shockwaves: { mesh: THREE.Mesh; life: number; maxLife: number }[] = [];
+    const impactLight = new THREE.PointLight('#fb923c', 0, 9.5, 2);
+    scene.add(impactLight);
+    let camFovKick = 0;
+    let hitStopTimer = 0;
 
     // Progressive HP-Based Smoke System (80% -> 60% -> 40% -> 30% intensifies!)
     const smokeGroup = new THREE.Group();
@@ -668,25 +687,40 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         }
 
         // Visual metallic sparks ONLY on real weapon hits, high-speed slams, or heavy landing shocks
-        const count = Math.min(14, Math.max(4, Math.floor(ev.normalImpulse / 8)));
+        const count = Math.min(24, Math.max(6, Math.floor(ev.normalImpulse / 5)));
         for (let i = 0; i < count; i++) {
-          const m = new THREE.Mesh(sparkGeo, i % 2 === 0 ? sparkMatA : sparkMatB);
+          const mat = i % 4 === 0 ? sparkMatC : i % 2 === 0 ? sparkMatA : sparkMatB;
+          const m = new THREE.Mesh(sparkGeo, mat);
           m.position.set(ev.point.x, ev.point.y, ev.point.z);
           sparkGroup.add(m);
           sparks.push({
             mesh: m,
             vel: new THREE.Vector3(
-              (Math.random() - 0.5) * 10 + ev.normal.x * 3,
-              Math.random() * 7 + 2,
-              (Math.random() - 0.5) * 10 + ev.normal.z * 3
+              (Math.random() - 0.5) * 14 + ev.normal.x * 4,
+              Math.random() * 9 + 2.5,
+              (Math.random() - 0.5) * 14 + ev.normal.z * 4
             ),
-            life: 0.35 + Math.random() * 0.25,
+            life: 0.4 + Math.random() * 0.28,
           });
         }
 
-        if (combatEval.reason === 'weapon' || ev.normalImpulse > 32) {
-          impactFlash = Math.min(1.0, impactFlash + Math.min(0.85, ev.normalImpulse / 65));
-          camShake = Math.min(0.18, camShake + Math.min(0.14, ev.normalImpulse / 280));
+        if (combatEval.reason === 'weapon' || ev.normalImpulse > 28) {
+          impactFlash = Math.min(1.0, impactFlash + Math.min(0.95, ev.normalImpulse / 55));
+          camShake = Math.min(0.34, camShake + Math.min(0.24, ev.normalImpulse / 165));
+          camFovKick = Math.min(3.8, camFovKick + Math.min(2.6, ev.normalImpulse / 28));
+          impactLight.position.set(ev.point.x, Math.max(0.35, ev.point.y + 0.25), ev.point.z);
+          impactLight.intensity = Math.min(12, 3.5 + ev.normalImpulse * 0.14);
+
+          if (shockwaves.length < 8) {
+            const sw = new THREE.Mesh(shockGeo, shockMat);
+            sw.position.set(ev.point.x, Math.max(0.05, ev.point.y), ev.point.z);
+            sw.rotation.x = -Math.PI / 2;
+            shockGroup.add(sw);
+            shockwaves.push({ mesh: sw, life: 0.24, maxLife: 0.24 });
+          }
+          if (multiplayerMode === 'offline' && combatEval.reason === 'weapon' && ev.normalImpulse > 48) {
+            hitStopTimer = Math.max(hitStopTimer, 0.038);
+          }
         }
 
         // Realistic Web Audio Combat Sound Effects
@@ -1615,13 +1649,17 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           builtEnemy.chassisGroup.quaternion.slerp(tmpTargetQuat, lerpAlpha);
         }
       } else if (multiplayerMode === 'offline') {
-        // === OFFLINE MODE: Standard requestAnimationFrame accumulator ===
-        accumulator += rawDt;
-        let steps = 0;
-        while (accumulator >= FIXED_DT && steps < 4) {
-          stepAuthoritativePhysics(FIXED_DT);
-          accumulator -= FIXED_DT;
-          steps++;
+        // === OFFLINE MODE: Standard requestAnimationFrame accumulator (with brief 38ms hit-stop on massive hits!) ===
+        if (hitStopTimer > 0) {
+          hitStopTimer = Math.max(0, hitStopTimer - rawDt);
+        } else {
+          accumulator += rawDt;
+          let steps = 0;
+          while (accumulator >= FIXED_DT && steps < 4) {
+            stepAuthoritativePhysics(FIXED_DT);
+            accumulator -= FIXED_DT;
+            steps++;
+          }
         }
       }
       // Note: in 'host' mode, stepAuthoritativePhysics runs at unthrottled 60Hz inside hostWorker!
@@ -1766,9 +1804,27 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         }
       }
 
+      for (let i = shockwaves.length - 1; i >= 0; i--) {
+        const sw = shockwaves[i];
+        sw.life -= rawDt;
+        if (sw.life <= 0) {
+          shockGroup.remove(sw.mesh);
+          shockwaves.splice(i, 1);
+          continue;
+        }
+        const t = 1 - sw.life / sw.maxLife;
+        sw.mesh.scale.setScalar(0.5 + t * 5.2);
+      }
+
       battleBox.update(rawDt, impactFlash);
       impactFlash = Math.max(0, impactFlash - rawDt * 3.2);
-      camShake = Math.max(0, camShake - rawDt * 0.85);
+      camShake = Math.max(0, camShake - rawDt * 1.1);
+      impactLight.intensity = Math.max(0, impactLight.intensity - rawDt * 58);
+      if (camFovKick > 0.01 || Math.abs(camera.fov - 45) > 0.02) {
+        camFovKick = Math.max(0, camFovKick - rawDt * 14);
+        camera.fov = 45 + camFovKick;
+        camera.updateProjectionMatrix();
+      }
 
       // Keep screen center smoothly locked onto the local player's robot
       // (translation-only follow: never forces heading/direction — user can freely orbit 360°!)
@@ -1867,6 +1923,9 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
       sparkGeo.dispose();
       sparkMatA.dispose();
       sparkMatB.dispose();
+      sparkMatC.dispose();
+      shockGeo.dispose();
+      shockMat.dispose();
       smokeGeo.dispose();
       for (const sm of smokeMats) sm.dispose();
       emberMat.dispose();
