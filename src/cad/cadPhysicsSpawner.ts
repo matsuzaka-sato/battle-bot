@@ -2361,11 +2361,12 @@ export function spawnCADBlueprintArena(
       if (enabled) {
         enemyManualLeft = 0;
         enemyManualRight = 0;
-        // Full PvP parity with Host's playerDrive so Guest feels equally fast and responsive!
-        enemyDrive.config.maxDriveForce = 440;
-        enemyDrive.config.maxSpeed = 12.5;
+        // Full PvP parity with Host's playerDrive (including driveMotorScale!) so Guest prediction matches Host 1:1
+        const edMotorLive = Math.max(0.4, Math.min(2.5, enemyBp?.driveMotorScale ?? 1.0));
+        enemyDrive.config.maxDriveForce = Math.round(440 * edMotorLive);
+        enemyDrive.config.maxSpeed = 12.5 * Math.min(1.35, 0.7 + edMotorLive * 0.3);
         enemyDrive.config.lateralGrip = 4.6;
-        enemyDrive.config.turnTorque = 340;
+        enemyDrive.config.turnTorque = Math.round(340 * edMotorLive);
       }
     },
     setEnemyManualInput: (left: number, right: number) => {

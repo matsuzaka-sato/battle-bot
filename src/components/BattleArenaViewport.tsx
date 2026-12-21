@@ -298,8 +298,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
       arena.setEnemyManualControl(true);
     }
     if (multiplayerMode === 'guest') {
-      // Lighter 120Hz substeps for Guest CSP so main-thread rendering + prediction stay locked at 60fps
-      world.substeps = 2;
+      // Ultra-light 60Hz CSP substeps on Guest so main-thread rendering stays locked at 60fps with 0ms feel
+      world.substeps = 1;
     }
 
     let guestWeaponTriggerSeq = 0;
@@ -316,6 +316,7 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     let latestCombat: ArenaCombatPacket | null = null;
     let latestHud: ArenaHudPacket | null = null;
     let guestReconcilePending: ArenaPosePacket | null = null;
+    let smoothedGuestRttMs = 60;
     let guestLocalWeaponDisabled = false;
     let guestLocalActuatorActiveUntil = 0;
 
@@ -1317,6 +1318,7 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
                 : 'draw';
             koReason = latestCombat.koReason;
           }
+          latestCombat = null;
         }
 
         // 1B. Priority-2 Deferred HUD/Damage/Logs updates (2Hz — OK if delayed!)
@@ -1353,8 +1355,10 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           const hg = guestReconcilePending.g;
           guestReconcilePending = null;
 
-          const rttMs = Math.min(340, Math.max(20, roomClientRef.current?.lastPingMs ?? 60));
-          const halfRttSec = Math.min(0.15, (rttMs * 0.5) / 1000);
+          const rawRtt = Math.min(240, Math.max(20, roomClientRef.current?.lastPingMs ?? 60));
+          smoothedGuestRttMs = smoothedGuestRttMs * 0.88 + rawRtt * 0.12;
+          const rttMs = Math.min(180, Math.max(24, smoothedGuestRttMs));
+          const halfRttSec = Math.min(0.09, (rttMs * 0.5) / 1000);
           const matchTargetTs = now - rttMs;
 
           // Find historical predicted state matching Host's authoritative timestamp (prevents rubber-banding!)
@@ -1387,10 +1391,10 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           const localUpY = arena.enemyChassis.orientation.rotateVec3(Vec3.unitY()).y;
 
           const severeShock =
-            errDist > 1.35 ||
-            Math.abs(errY) > 0.3 ||
-            velErr > 3.6 ||
-            Math.abs(hostUpY - localUpY) > 0.24;
+            errDist > 2.2 ||
+            Math.abs(errY) > 0.42 ||
+            velErr > 5.2 ||
+            Math.abs(hostUpY - localUpY) > 0.3;
 
           tmpHostQuat.set(hg[3], hg[4], hg[5], hg[6]).normalize();
           tmpCurQuat.set(
@@ -1444,9 +1448,9 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
             arena.enemyChassis.orientation.y = tmpCurQuat.y;
             arena.enemyChassis.orientation.z = tmpCurQuat.z;
             arena.enemyChassis.orientation.w = tmpCurQuat.w;
-          } else if (errDist > 0.04) {
+          } else if (errDist > 0.06) {
             // Smooth historical drift correction (keeps W/A/S/D feeling 0ms instant with zero snap-back!)
-            const corr = errDist > 0.5 ? 0.2 : 0.11;
+            const corr = errDist > 0.85 ? 0.14 : 0.06;
             const dx = errX * corr;
             const dy = errY * corr;
             const dz = errZ * corr;
