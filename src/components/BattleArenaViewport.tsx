@@ -11,6 +11,7 @@ import {
   RobotDamageSummary,
 } from '../cad/cadMeshBuilder';
 import { spawnCADBlueprintArena } from '../cad/cadPhysicsSpawner';
+import { buildBattleBoxArena } from './buildBattleBoxArena';
 import {
   evaluateCombatImpactDamage,
   evaluateImmobilizationState,
@@ -269,17 +270,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     dirLight.shadow.camera.bottom = -14;
     scene.add(dirLight);
 
-    const grid = new THREE.GridHelper(21, 21, '#334155', '#1e293b');
-    grid.position.y = 0.01;
-    scene.add(grid);
-
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(4.6, 4.85, 48),
-      new THREE.MeshBasicMaterial({ color: '#dc2626', side: THREE.DoubleSide })
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.015;
-    scene.add(ring);
+    const battleBox = buildBattleBoxArena();
+    scene.add(battleBox.group);
 
     // 1. Spawn BOTH Player CAD Robot AND Rival Enemy CAD Robot into our 3D PhysicsWorld!
     // In 'host' mode, Host runs authoritative 60Hz physics.
@@ -1735,8 +1727,7 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
       contactGeo.dispose();
       contactMat.dispose();
       normalMat.dispose();
-      ring.geometry.dispose();
-      (ring.material as THREE.Material).dispose();
+      battleBox.dispose();
       builtPlayer.dispose();
       builtEnemy.dispose();
       controls.dispose();
