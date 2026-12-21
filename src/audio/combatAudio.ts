@@ -132,50 +132,48 @@ function triggerSteelModalRing(
 
 /** Authentic heavy steel-on-steel collision clang */
 export function playMetalClang(intensity = 0.6): void {
-  if (!canPlay('clang', 60)) return;
+  if (!canPlay('clang', 85)) return;
   const ctx = getCtx();
   if (!ctx) return;
 
   const vol = Math.max(0.18, Math.min(0.85, intensity * 0.72));
   const pitchJitter = 0.92 + Math.random() * 0.16;
-  // Inharmonic thick steel armor plate modes (1 : 1.81 : 3.12 : 5.04)
-  const modes = [295, 534, 920, 1485, 2260].map((f) => f * pitchJitter);
-  const qs = [14, 18, 22, 24, 20];
-  const gains = [1.4, 1.15, 0.95, 0.65, 0.38];
+  const modes = [295, 534, 920, 1485].map((f) => f * pitchJitter);
+  const qs = [14, 18, 22, 24];
+  const gains = [1.4, 1.15, 0.95, 0.65];
 
-  triggerSteelModalRing(ctx, getImpulseBuffer(ctx), modes, qs, gains, vol, 0.24);
+  triggerSteelModalRing(ctx, getImpulseBuffer(ctx), modes, qs, gains, vol, 0.22);
 }
 
 /** Real spinning steel teeth biting & scraping into steel armor */
 export function playSawGrind(intensity = 0.7): void {
-  if (!canPlay('grind', 80)) return;
+  if (!canPlay('grind', 105)) return;
   const ctx = getCtx();
   if (!ctx) return;
 
   const vol = Math.max(0.16, Math.min(0.75, intensity * 0.65));
   const pitchJitter = 0.94 + Math.random() * 0.14;
-  const modes = [680, 1190, 1920, 2850].map((f) => f * pitchJitter);
-  const qs = [10, 14, 16, 12];
-  const gains = [0.9, 1.1, 0.85, 0.5];
+  const modes = [680, 1190, 1920].map((f) => f * pitchJitter);
+  const qs = [10, 14, 16];
+  const gains = [0.9, 1.1, 0.85];
 
-  triggerSteelModalRing(ctx, getScrapeBuffer(ctx), modes, qs, gains, vol, 0.19);
+  triggerSteelModalRing(ctx, getScrapeBuffer(ctx), modes, qs, gains, vol, 0.18);
 }
 
 /** Heavy sledgehammer / anvil steel slam (deep sub-punch + thick steel plate modes) */
 export function playHeavyHammerSlam(intensity = 0.85): void {
-  if (!canPlay('hammer', 95)) return;
+  if (!canPlay('hammer', 120)) return;
   const ctx = getCtx();
   if (!ctx) return;
 
   const vol = Math.max(0.32, Math.min(0.95, intensity * 0.85));
   const now = ctx.currentTime;
 
-  // Heavy anvil/plate modal resonance
   const pitchJitter = 0.94 + Math.random() * 0.12;
-  const modes = [155, 282, 468, 790, 1240].map((f) => f * pitchJitter);
-  const qs = [12, 16, 20, 18, 14];
-  const gains = [1.7, 1.35, 1.05, 0.65, 0.35];
-  triggerSteelModalRing(ctx, getImpulseBuffer(ctx), modes, qs, gains, vol, 0.32);
+  const modes = [155, 282, 468, 790].map((f) => f * pitchJitter);
+  const qs = [12, 16, 20, 18];
+  const gains = [1.7, 1.35, 1.05, 0.65];
+  triggerSteelModalRing(ctx, getImpulseBuffer(ctx), modes, qs, gains, vol, 0.3);
 
   // Physical chassis sub-bass shockwave thud
   const sub = ctx.createOscillator();

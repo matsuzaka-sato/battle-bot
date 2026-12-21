@@ -237,9 +237,9 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(container.clientWidth, container.clientHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.18;
@@ -271,7 +271,7 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     const dirLight = new THREE.DirectionalLight('#ffffff', 1.6);
     dirLight.position.set(10, 20, 12);
     dirLight.castShadow = true;
-    dirLight.shadow.mapSize.set(2048, 2048);
+    dirLight.shadow.mapSize.set(1024, 1024);
     dirLight.shadow.camera.left = -14;
     dirLight.shadow.camera.right = 14;
     dirLight.shadow.camera.top = 14;
@@ -512,9 +512,7 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     const sparkMatB = new THREE.MeshBasicMaterial({ color: '#f97316' });
     const sparkMatC = new THREE.MeshBasicMaterial({ color: '#ffffff' });
 
-    // Dynamic Impact Flash PointLight
-    const impactLight = new THREE.PointLight('#fb923c', 0, 9.5, 2);
-    scene.add(impactLight);
+    // Dynamic Camera FOV Punch & Hit-Stop
     let camFovKick = 0;
     let hitStopTimer = 0;
 
@@ -675,8 +673,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         }
 
         // Visual metallic sparks ONLY on real weapon hits, high-speed slams, or heavy landing shocks
-        const count = Math.min(24, Math.max(6, Math.floor(ev.normalImpulse / 5)));
-        for (let i = 0; i < count; i++) {
+        const count = Math.min(14, Math.max(4, Math.floor(ev.normalImpulse / 7)));
+        for (let i = 0; i < count && sparks.length < 32; i++) {
           const mat = i % 4 === 0 ? sparkMatC : i % 2 === 0 ? sparkMatA : sparkMatB;
           const m = new THREE.Mesh(sparkGeo, mat);
           m.position.set(ev.point.x, ev.point.y, ev.point.z);
@@ -688,19 +686,16 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
               Math.random() * 9 + 2.5,
               (Math.random() - 0.5) * 14 + ev.normal.z * 4
             ),
-            life: 0.4 + Math.random() * 0.28,
+            life: 0.36 + Math.random() * 0.22,
           });
         }
 
         if (combatEval.reason === 'weapon' || ev.normalImpulse > 28) {
           impactFlash = Math.min(1.0, impactFlash + Math.min(0.95, ev.normalImpulse / 55));
-          camShake = Math.min(0.34, camShake + Math.min(0.24, ev.normalImpulse / 165));
-          camFovKick = Math.min(3.8, camFovKick + Math.min(2.6, ev.normalImpulse / 28));
-          impactLight.position.set(ev.point.x, Math.max(0.35, ev.point.y + 0.25), ev.point.z);
-          impactLight.intensity = Math.min(12, 3.5 + ev.normalImpulse * 0.14);
-
+          camShake = Math.min(0.32, camShake + Math.min(0.22, ev.normalImpulse / 170));
+          camFovKick = Math.min(3.4, camFovKick + Math.min(2.4, ev.normalImpulse / 30));
           if (multiplayerMode === 'offline' && combatEval.reason === 'weapon' && ev.normalImpulse > 48) {
-            hitStopTimer = Math.max(hitStopTimer, 0.038);
+            hitStopTimer = Math.max(hitStopTimer, 0.036);
           }
         }
 
@@ -1700,9 +1695,9 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         hpPct: number,
         cdRef: 'p' | 'e'
       ) => {
-        if (hpPct > 80) return;
+        if (hpPct > 80 || smokePuffs.length >= 24) return;
         const stage = hpPct <= 30 ? 3 : hpPct <= 40 ? 2 : hpPct <= 60 ? 1 : 0;
-        const intervals = [0.18, 0.1, 0.055, 0.026];
+        const intervals = [0.24, 0.14, 0.085, 0.05];
         if (cdRef === 'p') {
           pSmokeCd -= rawDt;
           if (pSmokeCd > 0) return;
@@ -1788,7 +1783,6 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
       battleBox.update(rawDt, impactFlash);
       impactFlash = Math.max(0, impactFlash - rawDt * 3.2);
       camShake = Math.max(0, camShake - rawDt * 1.1);
-      impactLight.intensity = Math.max(0, impactLight.intensity - rawDt * 58);
       if (camFovKick > 0.01 || Math.abs(camera.fov - 45) > 0.02) {
         camFovKick = Math.max(0, camFovKick - rawDt * 14);
         camera.fov = 45 + camFovKick;

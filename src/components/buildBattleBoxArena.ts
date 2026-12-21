@@ -381,48 +381,68 @@ export function buildBattleBoxArena(): BuiltBattleBoxArena {
     group.add(hRing);
   }
 
-  // 6. Tiered Stadium Bleachers & Twinkling Arena Crowd Lights outside the Lexan Cage
+  // 6. Tiered Stadium Bleachers & Twinkling Arena Crowd Lights (batched via 2 InstancedMeshes -> 2 draw calls!)
   const bleacherMat = track(
     new THREE.MeshStandardMaterial({ color: '#0b1120', metalness: 0.3, roughness: 0.85 })
   );
-  const crowdGeo = track(new THREE.BoxGeometry(0.16, 0.16, 0.16));
-  const crowdColors = ['#38bdf8', '#f43f5e', '#facc15', '#a855f7', '#e2e8f0'];
-  const crowdMats = crowdColors.map((c) =>
-    track(
-      new THREE.MeshBasicMaterial({
-        color: c,
-        transparent: true,
-        opacity: 0.65,
-      })
-    )
+  const crowdGeo = track(new THREE.BoxGeometry(0.18, 0.18, 0.18));
+  const crowdMat = track(
+    new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      transparent: true,
+      opacity: 0.65,
+    })
+  );
+  const crowdPalette = ['#38bdf8', '#f43f5e', '#facc15', '#a855f7', '#e2e8f0'].map(
+    (c) => new THREE.Color(c)
   );
   const bleacherGeo = track(new THREE.BoxGeometry(28, 1.4, 2.6));
-  for (const [bx, bz, rot] of [
+
+  const sidesMeta: [number, number, number][] = [
     [0, -15.5, 0],
     [0, 15.5, Math.PI],
     [-15.5, 0, Math.PI / 2],
     [15.5, 0, -Math.PI / 2],
-  ] as [number, number, number][]) {
-    const bGroup = new THREE.Group();
-    bGroup.position.set(bx, 0, bz);
-    bGroup.rotation.y = rot;
+  ];
+  const bleacherInst = new THREE.InstancedMesh(bleacherGeo, bleacherMat, 12);
+  const crowdTransforms: { mat: THREE.Matrix4; color: THREE.Color }[] = [];
+  const tmpM = new THREE.Matrix4();
+  const tmpSideM = new THREE.Matrix4();
+  const tmpLocalM = new THREE.Matrix4();
+  let bIdx = 0;
+
+  for (const [bx, bz, rot] of sidesMeta) {
+    tmpSideM.makeRotationY(rot);
+    tmpSideM.setPosition(bx, 0, bz);
     for (let tier = 0; tier < 3; tier++) {
-      const tierMesh = new THREE.Mesh(bleacherGeo, bleacherMat);
-      tierMesh.position.set(0, 0.7 + tier * 1.15, -tier * 2.2);
-      bGroup.add(tierMesh);
-      // Crowd light dots on each tier
-      for (let ci = -11; ci <= 11; ci += 1.6) {
-        if (Math.sin(ci * 12.7 + tier * 5.3) > 0.15) {
-          const dot = new THREE.Mesh(
-            crowdGeo,
-            crowdMats[Math.abs(Math.round(ci + tier)) % crowdMats.length]
-          );
-          dot.position.set(ci, 1.55 + tier * 1.15, -tier * 2.2 + 0.5);
-          bGroup.add(dot);
+      tmpLocalM.makeTranslation(0, 0.7 + tier * 1.15, -tier * 2.2);
+      tmpM.multiplyMatrices(tmpSideM, tmpLocalM);
+      bleacherInst.setMatrixAt(bIdx++, tmpM);
+
+      for (let ci = -11; ci <= 11; ci += 1.8) {
+        if (Math.sin(ci * 12.7 + tier * 5.3) > 0.2) {
+          tmpLocalM.makeTranslation(ci, 1.55 + tier * 1.15, -tier * 2.2 + 0.5);
+          const worldM = new THREE.Matrix4().multiplyMatrices(tmpSideM, tmpLocalM);
+          crowdTransforms.push({
+            mat: worldM,
+            color: crowdPalette[Math.abs(Math.round(ci + tier)) % crowdPalette.length],
+          });
         }
       }
     }
-    group.add(bGroup);
+  }
+  bleacherInst.instanceMatrix.needsUpdate = true;
+  group.add(bleacherInst);
+
+  if (crowdTransforms.length > 0) {
+    const crowdInst = new THREE.InstancedMesh(crowdGeo, crowdMat, crowdTransforms.length);
+    for (let i = 0; i < crowdTransforms.length; i++) {
+      crowdInst.setMatrixAt(i, crowdTransforms[i].mat);
+      crowdInst.setColorAt(i, crowdTransforms[i].color);
+    }
+    crowdInst.instanceMatrix.needsUpdate = true;
+    if (crowdInst.instanceColor) crowdInst.instanceColor.needsUpdate = true;
+    group.add(crowdInst);
   }
 
   // 7. Sweeping Overhead Arena Spotlight Beams (translucent cones from truss)

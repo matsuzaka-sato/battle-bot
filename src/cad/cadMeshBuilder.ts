@@ -1074,16 +1074,19 @@ export function buildCADRobotMeshes(
       mat.color.setHex(origHex).lerp(scorchColor, dmgRatio * 0.45);
       mat.roughness = Math.min(0.96, origRough + dmgRatio * 0.36);
       if (scratchTex) {
-        mat.bumpMap = scratchTex;
+        if (!mat.userData.__scratchBound) {
+          mat.bumpMap = scratchTex;
+          mat.userData.__scratchBound = true;
+          mat.needsUpdate = true;
+        }
         mat.bumpScale = 0.02 + dmgRatio * 0.095;
-        mat.needsUpdate = true;
       }
     });
 
     // Stamp prominent 3D scratch decal directly on the struck face of the closest hit parts!
-    if (hitWorldPos && hitNormalWorld && rank < 3) {
+    if (hitWorldPos && hitNormalWorld && rank < 2) {
       const existingDecals = (part.mesh.userData.__scratchDecalCount as number) ?? 0;
-      if (existingDecals < 6) {
+      if (existingDecals < 4) {
         const decalAssets = getFaceScratchDecal();
         if (decalAssets) {
           part.mesh.updateMatrixWorld(true);
