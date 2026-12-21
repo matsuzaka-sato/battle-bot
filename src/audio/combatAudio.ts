@@ -1,8 +1,10 @@
-// Procedural Web Audio API Combat Sound Synthesizer
-// Tuned for deep, heavy, dull steel-on-steel BattleBot impacts (no bright synth beeps!).
+// Physical Modal Synthesis Combat Audio Engine
+// Excites parallel high-Q bandpass steel plate resonators with micro-impulse bursts
+// to produce authentic, non-synthetic steel-on-steel clangs, grinds, and heavy slams.
 
 let audioCtx: AudioContext | null = null;
-let noiseBuffer: AudioBuffer | null = null;
+let impulseBuffer: AudioBuffer | null = null;
+let scrapeBuffer: AudioBuffer | null = null;
 let muted = false;
 
 const lastPlayMs: Record<string, number> = {};
@@ -22,17 +24,39 @@ function getCtx(): AudioContext | null {
   return audioCtx;
 }
 
-function getNoiseBuffer(ctx: AudioContext): AudioBuffer {
-  if (noiseBuffer && noiseBuffer.sampleRate === ctx.sampleRate) {
-    return noiseBuffer;
+/** 12ms sharp steel-on-steel contact impulse (0.4ms attack, exponential decay) */
+function getImpulseBuffer(ctx: AudioContext): AudioBuffer {
+  if (impulseBuffer && impulseBuffer.sampleRate === ctx.sampleRate) {
+    return impulseBuffer;
   }
-  const len = Math.floor(ctx.sampleRate * 0.6);
+  const len = Math.floor(ctx.sampleRate * 0.018);
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  const attackSamples = Math.max(4, Math.floor(ctx.sampleRate * 0.0004));
+  for (let i = 0; i < len; i++) {
+    const env = i < attackSamples ? i / attackSamples : Math.exp(-i / (ctx.sampleRate * 0.0035));
+    data[i] = (Math.random() * 2 - 1) * env;
+  }
+  impulseBuffer = buf;
+  return buf;
+}
+
+/** 160ms serrated tooth-chatter friction buffer for spinning saw bites */
+function getScrapeBuffer(ctx: AudioContext): AudioBuffer {
+  if (scrapeBuffer && scrapeBuffer.sampleRate === ctx.sampleRate) {
+    return scrapeBuffer;
+  }
+  const len = Math.floor(ctx.sampleRate * 0.16);
   const buf = ctx.createBuffer(1, len, ctx.sampleRate);
   const data = buf.getChannelData(0);
   for (let i = 0; i < len; i++) {
-    data[i] = Math.random() * 2 - 1;
+    const t = i / ctx.sampleRate;
+    // Rapid mechanical tooth chatter (~75Hz bursts) + exponential fade
+    const chatter = Math.pow(0.5 + 0.5 * Math.sin(t * Math.PI * 2 * 78), 3);
+    const fade = Math.exp(-t / 0.065);
+    data[i] = (Math.random() * 2 - 1) * (0.25 + 0.75 * chatter) * fade;
   }
-  noiseBuffer = buf;
+  scrapeBuffer = buf;
   return buf;
 }
 
@@ -59,128 +83,111 @@ export function isCombatAudioMuted(): boolean {
   return muted;
 }
 
-/** Heavy, dull thick-steel collision thud + damped clunk */
+/**
+ * Excites a bank of parallel high-Q steel resonator modes with an impulse buffer.
+ * Real steel plates ring at non-integer frequency ratios!
+ */
+function triggerSteelModalRing(
+  ctx: AudioContext,
+  exciter: AudioBuffer,
+  modesHz: number[],
+  qs: number[],
+  gains: number[],
+  masterVol: number,
+  durationSec: number
+): void {
+  const now = ctx.currentTime;
+  const master = ctx.createGain();
+  master.gain.setValueAtTime(masterVol, now);
+  master.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
+  master.connect(ctx.destination);
+
+  const src = ctx.createBufferSource();
+  src.buffer = exciter;
+
+  for (let i = 0; i < modesHz.length; i++) {
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(modesHz[i], now);
+    bp.Q.setValueAtTime(qs[i], now);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(gains[i], now);
+
+    src.connect(bp).connect(g).connect(master);
+  }
+
+  // Raw hard-contact transient click
+  const clickLp = ctx.createBiquadFilter();
+  clickLp.type = 'lowpass';
+  clickLp.frequency.setValueAtTime(3400, now);
+  const clickGain = ctx.createGain();
+  clickGain.gain.setValueAtTime(0.55, now);
+  clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.025);
+  src.connect(clickLp).connect(clickGain).connect(master);
+
+  src.start(now);
+  src.stop(now + durationSec + 0.02);
+}
+
+/** Authentic heavy steel-on-steel collision clang */
 export function playMetalClang(intensity = 0.6): void {
-  if (!canPlay('clang', 65)) return;
+  if (!canPlay('clang', 60)) return;
   const ctx = getCtx();
   if (!ctx) return;
 
-  const vol = Math.max(0.08, Math.min(0.45, intensity * 0.38));
-  const now = ctx.currentTime;
+  const vol = Math.max(0.18, Math.min(0.85, intensity * 0.72));
+  const pitchJitter = 0.92 + Math.random() * 0.16;
+  // Inharmonic thick steel armor plate modes (1 : 1.81 : 3.12 : 5.04)
+  const modes = [295, 534, 920, 1485, 2260].map((f) => f * pitchJitter);
+  const qs = [14, 18, 22, 24, 20];
+  const gains = [1.4, 1.15, 0.95, 0.65, 0.38];
 
-  // 1. Heavy chassis body thud (95Hz -> 36Hz)
-  const body = ctx.createOscillator();
-  const bodyGain = ctx.createGain();
-  body.type = 'sine';
-  body.frequency.setValueAtTime(95 + Math.random() * 15, now);
-  body.frequency.exponentialRampToValueAtTime(36, now + 0.14);
-  bodyGain.gain.setValueAtTime(vol * 0.85, now);
-  bodyGain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-  body.connect(bodyGain).connect(ctx.destination);
-  body.start(now);
-  body.stop(now + 0.16);
-
-  // 2. Damped low-mid steel clunk (230Hz -> 145Hz)
-  const clunk = ctx.createOscillator();
-  const clunkGain = ctx.createGain();
-  clunk.type = 'triangle';
-  clunk.frequency.setValueAtTime(220 + Math.random() * 35, now);
-  clunk.frequency.exponentialRampToValueAtTime(140, now + 0.08);
-  clunkGain.gain.setValueAtTime(vol * 0.32, now);
-  clunkGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-  clunk.connect(clunkGain).connect(ctx.destination);
-  clunk.start(now);
-  clunk.stop(now + 0.1);
-
-  // 3. Dull steel-plate crunch noise (low-mid bandpass 420Hz)
-  const src = ctx.createBufferSource();
-  src.buffer = getNoiseBuffer(ctx);
-  const bp = ctx.createBiquadFilter();
-  bp.type = 'bandpass';
-  bp.frequency.setValueAtTime(420 + Math.random() * 120, now);
-  bp.Q.setValueAtTime(1.1, now);
-  const nGain = ctx.createGain();
-  nGain.gain.setValueAtTime(vol * 0.7, now);
-  nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
-  src.connect(bp).connect(nGain).connect(ctx.destination);
-  src.start(now);
-  src.stop(now + 0.11);
+  triggerSteelModalRing(ctx, getImpulseBuffer(ctx), modes, qs, gains, vol, 0.24);
 }
 
-/** Heavy mechanical saw/spinner bite & metallic scrape (no synth buzz) */
+/** Real spinning steel teeth biting & scraping into steel armor */
 export function playSawGrind(intensity = 0.7): void {
-  if (!canPlay('grind', 85)) return;
+  if (!canPlay('grind', 80)) return;
   const ctx = getCtx();
   if (!ctx) return;
 
-  const vol = Math.max(0.08, Math.min(0.42, intensity * 0.36));
-  const now = ctx.currentTime;
+  const vol = Math.max(0.16, Math.min(0.75, intensity * 0.65));
+  const pitchJitter = 0.94 + Math.random() * 0.14;
+  const modes = [680, 1190, 1920, 2850].map((f) => f * pitchJitter);
+  const qs = [10, 14, 16, 12];
+  const gains = [0.9, 1.1, 0.85, 0.5];
 
-  // Low-mid mechanical tearing / grinding noise
-  const src = ctx.createBufferSource();
-  src.buffer = getNoiseBuffer(ctx);
-  const bp = ctx.createBiquadFilter();
-  bp.type = 'bandpass';
-  bp.frequency.setValueAtTime(760 + Math.random() * 160, now);
-  bp.frequency.exponentialRampToValueAtTime(340, now + 0.15);
-  bp.Q.setValueAtTime(1.6, now);
-
-  const gain = ctx.createGain();
-  gain.gain.setValueAtTime(vol * 0.9, now);
-  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
-  src.connect(bp).connect(gain).connect(ctx.destination);
-  src.start(now);
-  src.stop(now + 0.17);
-
-  // Subtle short spark grit (very brief, low level)
-  const spark = ctx.createBufferSource();
-  spark.buffer = getNoiseBuffer(ctx);
-  const hp = ctx.createBiquadFilter();
-  hp.type = 'bandpass';
-  hp.frequency.setValueAtTime(1750, now);
-  hp.Q.setValueAtTime(1.5, now);
-  const sGain = ctx.createGain();
-  sGain.gain.setValueAtTime(vol * 0.28, now);
-  sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
-  spark.connect(hp).connect(sGain).connect(ctx.destination);
-  spark.start(now);
-  spark.stop(now + 0.07);
+  triggerSteelModalRing(ctx, getScrapeBuffer(ctx), modes, qs, gains, vol, 0.19);
 }
 
-/** Deep, dull, heavy sub-bass thud for full-power overhead hammer slams */
+/** Heavy sledgehammer / anvil steel slam (deep sub-punch + thick steel plate modes) */
 export function playHeavyHammerSlam(intensity = 0.85): void {
-  if (!canPlay('hammer', 100)) return;
+  if (!canPlay('hammer', 95)) return;
   const ctx = getCtx();
   if (!ctx) return;
 
-  const vol = Math.max(0.18, Math.min(0.62, intensity * 0.55));
+  const vol = Math.max(0.32, Math.min(0.95, intensity * 0.85));
   const now = ctx.currentTime;
 
-  // 1. Deep sub-bass impact thump (105Hz -> 28Hz)
+  // Heavy anvil/plate modal resonance
+  const pitchJitter = 0.94 + Math.random() * 0.12;
+  const modes = [155, 282, 468, 790, 1240].map((f) => f * pitchJitter);
+  const qs = [12, 16, 20, 18, 14];
+  const gains = [1.7, 1.35, 1.05, 0.65, 0.35];
+  triggerSteelModalRing(ctx, getImpulseBuffer(ctx), modes, qs, gains, vol, 0.32);
+
+  // Physical chassis sub-bass shockwave thud
   const sub = ctx.createOscillator();
   const sGain = ctx.createGain();
   sub.type = 'sine';
-  sub.frequency.setValueAtTime(105, now);
-  sub.frequency.exponentialRampToValueAtTime(28, now + 0.28);
-  sGain.gain.setValueAtTime(vol, now);
-  sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+  sub.frequency.setValueAtTime(92, now);
+  sub.frequency.exponentialRampToValueAtTime(28, now + 0.24);
+  sGain.gain.setValueAtTime(vol * 0.55, now);
+  sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
   sub.connect(sGain).connect(ctx.destination);
   sub.start(now);
-  sub.stop(now + 0.34);
-
-  // 2. Dull heavy steel-plate crunch (lowpass 380Hz -> 100Hz)
-  const src = ctx.createBufferSource();
-  src.buffer = getNoiseBuffer(ctx);
-  const lp = ctx.createBiquadFilter();
-  lp.type = 'lowpass';
-  lp.frequency.setValueAtTime(380, now);
-  lp.frequency.exponentialRampToValueAtTime(100, now + 0.22);
-  const nGain = ctx.createGain();
-  nGain.gain.setValueAtTime(vol * 0.85, now);
-  nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-  src.connect(lp).connect(nGain).connect(ctx.destination);
-  src.start(now);
-  src.stop(now + 0.25);
+  sub.stop(now + 0.28);
 }
 
 /** Pneumatic CO2 flipper mechanical punch + air release */
@@ -190,62 +197,29 @@ export function playPneumaticFlip(): void {
   if (!ctx) return;
 
   const now = ctx.currentTime;
-
-  const thump = ctx.createOscillator();
-  const tGain = ctx.createGain();
-  thump.type = 'sine';
-  thump.frequency.setValueAtTime(130, now);
-  thump.frequency.exponentialRampToValueAtTime(48, now + 0.09);
-  tGain.gain.setValueAtTime(0.24, now);
-  tGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
-  thump.connect(tGain).connect(ctx.destination);
-  thump.start(now);
-  thump.stop(now + 0.11);
+  const modes = [210, 440, 880];
+  triggerSteelModalRing(ctx, getImpulseBuffer(ctx), modes, [10, 12, 8], [1.0, 0.7, 0.4], 0.32, 0.12);
 
   const src = ctx.createBufferSource();
-  src.buffer = getNoiseBuffer(ctx);
+  src.buffer = getScrapeBuffer(ctx);
   const bp = ctx.createBiquadFilter();
   bp.type = 'bandpass';
-  bp.frequency.setValueAtTime(850, now);
-  bp.Q.setValueAtTime(1.2, now);
+  bp.frequency.setValueAtTime(1150, now);
+  bp.Q.setValueAtTime(1.1, now);
   const gain = ctx.createGain();
-  gain.gain.setValueAtTime(0.16, now);
-  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+  gain.gain.setValueAtTime(0.18, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
   src.connect(bp).connect(gain).connect(ctx.destination);
   src.start(now);
-  src.stop(now + 0.15);
+  src.stop(now + 0.14);
 }
 
-/** Dull metallic snap & clatter when a part breaks off */
+/** Sharp steel bolt snap & clatter when a part breaks off */
 export function playPartDetach(): void {
-  if (!canPlay('detach', 95)) return;
+  if (!canPlay('detach', 90)) return;
   const ctx = getCtx();
   if (!ctx) return;
 
-  const now = ctx.currentTime;
-
-  const clunk = ctx.createOscillator();
-  const cGain = ctx.createGain();
-  clunk.type = 'triangle';
-  clunk.frequency.setValueAtTime(160, now);
-  clunk.frequency.exponentialRampToValueAtTime(55, now + 0.11);
-  cGain.gain.setValueAtTime(0.22, now);
-  cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
-  clunk.connect(cGain).connect(ctx.destination);
-  clunk.start(now);
-  clunk.stop(now + 0.13);
-
-  const src = ctx.createBufferSource();
-  src.buffer = getNoiseBuffer(ctx);
-  const bp = ctx.createBiquadFilter();
-  bp.type = 'bandpass';
-  bp.frequency.setValueAtTime(480, now);
-  bp.frequency.exponentialRampToValueAtTime(190, now + 0.11);
-  bp.Q.setValueAtTime(1.4, now);
-  const nGain = ctx.createGain();
-  nGain.gain.setValueAtTime(0.22, now);
-  nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
-  src.connect(bp).connect(nGain).connect(ctx.destination);
-  src.start(now);
-  src.stop(now + 0.13);
+  const modes = [380, 710, 1340, 2150];
+  triggerSteelModalRing(ctx, getImpulseBuffer(ctx), modes, [16, 22, 24, 18], [0.9, 1.1, 0.85, 0.5], 0.45, 0.18);
 }
