@@ -120,6 +120,7 @@ export interface SpawnedCADArena {
   getWeaponTipRpm: () => number | undefined;
   getWeaponTipEnergyJ: () => number | undefined;
   getWeaponTipOmega: () => number;
+  getOverheadPowerRatio: (side: 'player' | 'enemy') => number;
   isPlayerOverheadStrike: boolean;
   isEnemyOverheadStrike: boolean;
   absorbCompoundImpact: (side: 'player' | 'enemy', impulse: number) => void;
@@ -2286,6 +2287,46 @@ export function spawnCADBlueprintArena(
     };
   };
 
+  const getOverheadPowerRatio = (side: 'player' | 'enemy'): number => {
+    const isOverhead = side === 'player' ? isPlayerOverheadStrike : isEnemyOverheadStrike;
+    if (!isOverhead) return 0;
+    const targetBp = side === 'player' ? bp : enemyBp;
+    const chassis = side === 'player' ? playerChassis : enemyChassis;
+    const weaponBody = side === 'player' ? playerWeaponBody : enemyWeaponBody;
+    const joint = side === 'player' ? playerWeaponJoint : enemyWeaponJoint;
+    if (!targetBp || joint.broken) return 0;
+
+    // Check if the weapon is actively commanded to slam downward
+    const isHammerActive =
+      side === 'player'
+        ? isPlayerOverheadToggle
+          ? playerHammerDown
+          : actuatorTimer > 0
+        : isEnemyOverheadToggle
+        ? enemyHammerDown
+        : enemyManualControl
+        ? enemyHammerDown || enemyActuatorTimer > 0
+        : enemyWeaponJoint.motorSpeed < -2;
+    if (!isHammerActive) return 0;
+
+    const axisWorld = chassis.orientation.rotateVec3(joint.localAxisA).normalize();
+    const relOmega = weaponBody.angularVelocity.sub(chassis.angularVelocity).dot(axisWorld);
+    const wt = targetBp.weaponType;
+    const rootJ = targetBp.freeformAssembly?.weaponJoints?.[0];
+    let targetDownOmega = -21;
+    if (wt === 'hydraulic-crusher') {
+      targetDownOmega = -9.5;
+    } else if (wt === 'hammersaw' || wt === 'photo-custom-weapon') {
+      const strikeSign = rootJ?.strikeDir ?? -1;
+      const strikeSpd = Math.abs(rootJ?.speed ?? 13.5);
+      targetDownOmega = strikeSign * strikeSpd;
+    }
+    const dir = Math.sign(targetDownOmega) || -1;
+    const speedInDir = relOmega * dir;
+    const targetMag = Math.max(1, Math.abs(targetDownOmega));
+    return Math.max(0, Math.min(1.5, speedInDir / targetMag));
+  };
+
   return {
     playerChassis,
     playerWeaponBody,
@@ -2298,6 +2339,7 @@ export function spawnCADBlueprintArena(
     getWeaponTipRpm: () => readTipStats(playerTipSim, playerWeaponJoint)?.rpm,
     getWeaponTipEnergyJ: () => readTipStats(playerTipSim, playerWeaponJoint)?.energyJ,
     getWeaponTipOmega: () => (playerTipSim && !playerWeaponJoint.broken ? playerTipSim.omega : 0),
+    getOverheadPowerRatio,
     isPlayerOverheadStrike,
     isEnemyOverheadStrike,
     absorbCompoundImpact: (side: 'player' | 'enemy', impulse: number) => {

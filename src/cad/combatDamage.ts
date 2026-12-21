@@ -16,9 +16,12 @@ export interface CombatDamageInput {
   /** False once the primary weapon breaks off (prevents phantom mid-air hits!) */
   playerWeaponOperational: boolean;
   enemyWeaponOperational: boolean;
-  /** True for overhead downward-striking weapons (hammers, hammersaws, crushers) -> 2x damage balance */
+  /** True for overhead downward-striking weapons (hammers, hammersaws, crushers) */
   playerWeaponIsOverheadStrike?: boolean;
   enemyWeaponIsOverheadStrike?: boolean;
+  /** Real-time downward swing power ratio (0..1+); >= 0.80 triggers 2x overhead slam damage */
+  playerOverheadPowerRatio?: number;
+  enemyOverheadPowerRatio?: number;
 }
 
 export interface CombatDamageResult {
@@ -88,6 +91,8 @@ export function evaluateCombatImpactDamage(input: CombatDamageInput): CombatDama
     enemyWeaponOperational,
     playerWeaponIsOverheadStrike,
     enemyWeaponIsOverheadStrike,
+    playerOverheadPowerRatio,
+    enemyOverheadPowerRatio,
   } = input;
 
   const isPlayerA = tagA.startsWith('player');
@@ -173,15 +178,16 @@ export function evaluateCombatImpactDamage(input: CombatDamageInput): CombatDama
       }
     } else if (isCompoundSwingSpinner(playerWeaponType)) {
       // 2-DOF Compound Weapons (Hammersaw / Articulated Spinner / Photo-Custom):
-      // Damage scales with real tip rotor omega & receives 2x overhead strike boost when striking from above!
+      // 2x overhead slam bonus applies ONLY when swinging down at >= 80% power!
       if (impactSpeed >= 1.4 || normalImpulse >= 18) {
         const tipFactor =
           Math.abs(playerWeaponSpinSpeed) > 1
             ? Math.min(1.65, Math.max(0.45, Math.abs(playerWeaponSpinSpeed) / 42))
             : 1.0;
         const isOverhead = playerWeaponType === 'hammersaw' || Boolean(playerWeaponIsOverheadStrike);
-        const chopBoost = isOverhead ? 2.75 : 1.35;
-        const baseFloor = isOverhead ? 92 : 46;
+        const fullPowerSlam = isOverhead && (playerOverheadPowerRatio ?? 0) >= 0.8;
+        const chopBoost = fullPowerSlam ? 2.75 : 1.25;
+        const baseFloor = fullPowerSlam ? 92 : 32;
         enemyDamageImpulse = Math.max(
           enemyDamageImpulse,
           Math.max(baseFloor, normalImpulse * chopBoost) * tipFactor
@@ -193,9 +199,13 @@ export function evaluateCombatImpactDamage(input: CombatDamageInput): CombatDama
       enemyDamageImpulse = Math.max(enemyDamageImpulse, Math.max(34, normalImpulse * 0.92));
       reason = 'weapon';
     } else if (playerWeaponType === 'hydraulic-crusher') {
-      // High-pressure overhead hydraulic jaw piercing crush (2x overhead balance boost)!
+      // High-pressure overhead hydraulic jaw piercing crush (2x ONLY at >= 80% downward power!)
       if (impactSpeed >= 1.2 || normalImpulse >= 20) {
-        enemyDamageImpulse = Math.max(enemyDamageImpulse, Math.max(92, normalImpulse * 2.64));
+        const fullPowerSlam = (playerOverheadPowerRatio ?? 0) >= 0.8;
+        enemyDamageImpulse = Math.max(
+          enemyDamageImpulse,
+          fullPowerSlam ? Math.max(92, normalImpulse * 2.64) : normalImpulse * 1.25
+        );
         reason = 'weapon';
       }
     } else if (playerWeaponType === 'ramming-spike') {
@@ -205,8 +215,12 @@ export function evaluateCombatImpactDamage(input: CombatDamageInput): CombatDama
         reason = 'weapon';
       }
     } else if (impactSpeed >= 1.4 || normalImpulse >= 16) {
-      // Heavy overhead hammer impact (2x overhead balance boost!)
-      enemyDamageImpulse = Math.max(enemyDamageImpulse, Math.max(240, normalImpulse * 7.2));
+      // Heavy overhead hammer impact (2x damage ONLY when slamming down at >= 80% power!)
+      const fullPowerSlam = (playerOverheadPowerRatio ?? 0) >= 0.8;
+      enemyDamageImpulse = Math.max(
+        enemyDamageImpulse,
+        fullPowerSlam ? Math.max(240, normalImpulse * 7.2) : normalImpulse * 1.15
+      );
       reason = 'weapon';
     }
   }
@@ -225,8 +239,9 @@ export function evaluateCombatImpactDamage(input: CombatDamageInput): CombatDama
             ? Math.min(1.65, Math.max(0.45, Math.abs(enemyWeaponSpinSpeed) / 42))
             : 1.0;
         const isOverhead = enemyWeaponType === 'hammersaw' || Boolean(enemyWeaponIsOverheadStrike);
-        const chopBoost = isOverhead ? 2.25 : 1.1;
-        const baseFloor = isOverhead ? 76 : 38;
+        const fullPowerSlam = isOverhead && (enemyOverheadPowerRatio ?? 0) >= 0.8;
+        const chopBoost = fullPowerSlam ? 2.25 : 1.05;
+        const baseFloor = fullPowerSlam ? 76 : 26;
         playerDamageImpulse = Math.max(
           playerDamageImpulse,
           Math.max(baseFloor, normalImpulse * chopBoost) * tipFactor
@@ -238,7 +253,11 @@ export function evaluateCombatImpactDamage(input: CombatDamageInput): CombatDama
       reason = 'weapon';
     } else if (enemyWeaponType === 'hydraulic-crusher') {
       if (impactSpeed >= 1.2 || normalImpulse >= 20) {
-        playerDamageImpulse = Math.max(playerDamageImpulse, Math.max(76, normalImpulse * 2.1));
+        const fullPowerSlam = (enemyOverheadPowerRatio ?? 0) >= 0.8;
+        playerDamageImpulse = Math.max(
+          playerDamageImpulse,
+          fullPowerSlam ? Math.max(76, normalImpulse * 2.1) : normalImpulse * 1.05
+        );
         reason = 'weapon';
       }
     } else if (enemyWeaponType === 'ramming-spike') {
@@ -247,7 +266,11 @@ export function evaluateCombatImpactDamage(input: CombatDamageInput): CombatDama
         reason = 'weapon';
       }
     } else if (impactSpeed >= 1.4 || normalImpulse >= 16) {
-      playerDamageImpulse = Math.max(playerDamageImpulse, Math.max(200, normalImpulse * 6.0));
+      const fullPowerSlam = (enemyOverheadPowerRatio ?? 0) >= 0.8;
+      playerDamageImpulse = Math.max(
+        playerDamageImpulse,
+        fullPowerSlam ? Math.max(200, normalImpulse * 6.0) : normalImpulse * 0.95
+      );
       reason = 'weapon';
     }
   }

@@ -614,6 +614,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         // - Flipper deals 0 direct damage (causes fall/landing shock on suspension!)
         // - Spinning blades/drums/saws/rings ONLY deal damage when spinning fast (>= 12 rad/s) & intact!
         // - High-speed rams (>= 5.5 m/s) & floor/wall landing crashes (>= 4.2 m/s) deal kinetic/suspension shock!
+        const pHammerRatio = arena.getOverheadPowerRatio('player');
+        const eHammerRatio = arena.getOverheadPowerRatio('enemy');
         const combatEval = evaluateCombatImpactDamage({
           tagA,
           tagB,
@@ -629,6 +631,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           enemyWeaponOperational: !enemyWeaponDisabled,
           playerWeaponIsOverheadStrike: arena.isPlayerOverheadStrike,
           enemyWeaponIsOverheadStrike: arena.isEnemyOverheadStrike,
+          playerOverheadPowerRatio: pHammerRatio,
+          enemyOverheadPowerRatio: eHammerRatio,
         });
 
         if (combatEval.reason === 'none') continue;
@@ -670,10 +674,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           const isEnemyHit = tagA === 'enemy-weapon' || tagB === 'enemy-weapon';
           const activeWt = isPlayerHit ? blueprint.weaponType : activeEnemyBp.weaponType;
           const isHammerHit =
-            (isPlayerHit && arena.isPlayerOverheadStrike) ||
-            (isEnemyHit && arena.isEnemyOverheadStrike) ||
-            activeWt === 'overhead-hammer' ||
-            activeWt === 'hydraulic-crusher';
+            (isPlayerHit && pHammerRatio >= 0.8) ||
+            (isEnemyHit && eHammerRatio >= 0.8);
           const isSawHit =
             activeWt === 'vertical-saw' ||
             activeWt === 'horizontal-spinner' ||
