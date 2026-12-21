@@ -134,9 +134,62 @@ export class Mat3 {
   }
 
   /**
+   * Sets this matrix in-place from a unit quaternion (zero allocations).
+   */
+  setFromQuat(x: number, y: number, z: number, w: number): this {
+    const xx = x * x, yy = y * y, zz = z * z;
+    const xy = x * y, xz = x * z, yz = y * z;
+    const wx = w * x, wy = w * y, wz = w * z;
+    const a = this.m;
+    a[0] = 1 - 2 * (yy + zz); a[1] = 2 * (xy - wz);     a[2] = 2 * (xz + wy);
+    a[3] = 2 * (xy + wz);     a[4] = 1 - 2 * (xx + zz); a[5] = 2 * (yz - wx);
+    a[6] = 2 * (xz - wy);     a[7] = 2 * (yz + wx);     a[8] = 1 - 2 * (xx + yy);
+    return this;
+  }
+
+  /**
+   * Computes R * M * R^T directly into this matrix with ZERO heap allocations!
+   */
+  setSimilarityTransform(R: Mat3, M: Mat3): this {
+    const r = R.m;
+    const b = M.m;
+    const r00 = r[0], r01 = r[1], r02 = r[2];
+    const r10 = r[3], r11 = r[4], r12 = r[5];
+    const r20 = r[6], r21 = r[7], r22 = r[8];
+
+    // T = R * M
+    const t00 = r00 * b[0] + r01 * b[3] + r02 * b[6];
+    const t01 = r00 * b[1] + r01 * b[4] + r02 * b[7];
+    const t02 = r00 * b[2] + r01 * b[5] + r02 * b[8];
+
+    const t10 = r10 * b[0] + r11 * b[3] + r12 * b[6];
+    const t11 = r10 * b[1] + r11 * b[4] + r12 * b[7];
+    const t12 = r10 * b[2] + r11 * b[5] + r12 * b[8];
+
+    const t20 = r20 * b[0] + r21 * b[3] + r22 * b[6];
+    const t21 = r20 * b[1] + r21 * b[4] + r22 * b[7];
+    const t22 = r20 * b[2] + r21 * b[5] + r22 * b[8];
+
+    // this = T * R^T
+    const o = this.m;
+    o[0] = t00 * r00 + t01 * r01 + t02 * r02;
+    o[1] = t00 * r10 + t01 * r11 + t02 * r12;
+    o[2] = t00 * r20 + t01 * r21 + t02 * r22;
+
+    o[3] = t10 * r00 + t11 * r01 + t12 * r02;
+    o[4] = t10 * r10 + t11 * r11 + t12 * r12;
+    o[5] = t10 * r20 + t11 * r21 + t12 * r22;
+
+    o[6] = t20 * r00 + t21 * r01 + t22 * r02;
+    o[7] = t20 * r10 + t21 * r11 + t22 * r12;
+    o[8] = t20 * r20 + t21 * r21 + t22 * r22;
+    return this;
+  }
+
+  /**
    * Computes R * M * R^T (similarity transform for inertia tensor).
    */
   static similarityTransform(R: Mat3, M: Mat3): Mat3 {
-    return R.multiply(M).multiply(R.transpose());
+    return new Mat3().setSimilarityTransform(R, M);
   }
 }

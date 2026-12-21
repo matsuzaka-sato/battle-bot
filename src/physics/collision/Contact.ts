@@ -27,6 +27,8 @@ export interface ContactPoint {
 export interface ContactManifold {
   /** Unique pair key: bodyA.id|colA.id::bodyB.id|colB.id */
   key: string;
+  /** Fast numeric pair ID for zero-allocation warm cache & deterministic solve ordering */
+  pairId?: number;
   bodyA: RigidBody;
   bodyB: RigidBody;
   colliderA: ColliderInstance;

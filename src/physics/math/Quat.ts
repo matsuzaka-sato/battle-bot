@@ -99,10 +99,18 @@ export class Quat {
   }
 
   /**
-   * Inverse-rotates vector v by conjugate of this unit quaternion.
+   * Inverse-rotates vector v by conjugate of this unit quaternion (inline, no conjugate alloc).
    */
   unrotateVec3(v: Vec3): Vec3 {
-    return this.conjugate().rotateVec3(v);
+    const qx = -this.x, qy = -this.y, qz = -this.z, qw = this.w;
+    const tx = 2 * (qy * v.z - qz * v.y);
+    const ty = 2 * (qz * v.x - qx * v.z);
+    const tz = 2 * (qx * v.y - qy * v.x);
+    return new Vec3(
+      v.x + qw * tx + (qy * tz - qz * ty),
+      v.y + qw * ty + (qz * tx - qx * tz),
+      v.z + qw * tz + (qx * ty - qy * tx)
+    );
   }
 
   /**
@@ -110,12 +118,40 @@ export class Quat {
    * More accurate than linear q + 0.5*dt*omega*q for high-RPM spinners!
    */
   integrateAngularVelocity(omega: Vec3, dt: number): Quat {
-    const speed = omega.length();
-    if (speed * dt < 1e-10) return this.clone();
+    return this.clone().integrateAngularVelocityMut(omega.x, omega.y, omega.z, dt);
+  }
+
+  /**
+   * In-place exponential map integration (ZERO heap allocations!).
+   */
+  integrateAngularVelocityMut(wx: number, wy: number, wz: number, dt: number): this {
+    const speedSq = wx * wx + wy * wy + wz * wz;
+    if (speedSq * dt * dt < 1e-20) return this;
+    const speed = Math.sqrt(speedSq);
     const halfAngle = 0.5 * speed * dt;
     const s = Math.sin(halfAngle) / speed;
-    const dq = new Quat(omega.x * s, omega.y * s, omega.z * s, Math.cos(halfAngle));
-    return dq.multiply(this).normalize();
+    const dqx = wx * s;
+    const dqy = wy * s;
+    const dqz = wz * s;
+    const dqw = Math.cos(halfAngle);
+
+    const x = this.x, y = this.y, z = this.z, w = this.w;
+    const nx = dqw * x + dqx * w + dqy * z - dqz * y;
+    const ny = dqw * y - dqx * z + dqy * w + dqz * x;
+    const nz = dqw * z + dqx * y - dqy * x + dqz * w;
+    const nw = dqw * w - dqx * x - dqy * y - dqz * z;
+
+    const len = Math.sqrt(nx * nx + ny * ny + nz * nz + nw * nw);
+    if (len > 1e-12) {
+      const inv = 1.0 / len;
+      this.x = nx * inv;
+      this.y = ny * inv;
+      this.z = nz * inv;
+      this.w = nw * inv;
+    } else {
+      this.x = 0; this.y = 0; this.z = 0; this.w = 1;
+    }
+    return this;
   }
 
   /**

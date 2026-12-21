@@ -62,109 +62,164 @@ export class DifferentialDriveController {
       turnTorque = 240,
     } = this.config;
 
-    const up = chassis.orientation.rotateVec3(Vec3.unitY());
-    // Must be mostly upright to get traction on wheels
-    if (up.y < 0.3) return;
+    const q = chassis.orientation;
+    const qx = q.x, qy = q.y, qz = q.z, qw = q.w;
 
-    const intactCount = this.wheelsIntact.filter(Boolean).length;
-    // Only lose drive completely when all wheels are broken off (0 remaining)
-    if (intactCount === 0) return;
+    // World up vector (column 1 of rotation matrix): zero allocations!
+    const upY = 1 - 2 * (qx * qx + qz * qz);
+    if (upY < 0.3) return;
 
-    const forward = chassis.orientation.rotateVec3(new Vec3(0, 0, -1));
-    forward.y = 0;
-    if (forward.lengthSq() < 1e-6) return;
-    forward.normalizeMut();
+    const intact = this.wheelsIntact;
+    if (!intact[0] && !intact[1] && !intact[2] && !intact[3]) return;
 
-    const right = chassis.orientation.rotateVec3(Vec3.unitX());
-    right.y = 0;
-    if (right.lengthSq() < 1e-6) return;
-    right.normalizeMut();
+    // World forward (-Z column negated) projected onto XZ plane
+    let fwdX = -(2 * (qx * qz + qw * qy));
+    let fwdZ = -(1 - 2 * (qx * qx + qy * qy));
+    const fwdLenSq = fwdX * fwdX + fwdZ * fwdZ;
+    if (fwdLenSq < 1e-6) return;
+    const invFwdLen = 1.0 / Math.sqrt(fwdLenSq);
+    fwdX *= invFwdLen;
+    fwdZ *= invFwdLen;
+
+    // World right (+X column) projected onto XZ plane
+    let rgtX = 1 - 2 * (qy * qy + qz * qz);
+    let rgtZ = 2 * (qx * qz - qw * qy);
+    const rgtLenSq = rgtX * rgtX + rgtZ * rgtZ;
+    if (rgtLenSq < 1e-6) return;
+    const invRgtLen = 1.0 / Math.sqrt(rgtLenSq);
+    rgtX *= invRgtLen;
+    rgtZ *= invRgtLen;
+
+    const lv = chassis.linearVelocity;
+    const av = chassis.angularVelocity;
+    const pos = chassis.position;
+    const force = chassis.force;
+    const torque = chassis.torque;
 
     // Dynamic weight transfer estimate from longitudinal & centripetal acceleration
-    const safeDt = Math.max(dt, 1 / 240);
-    const vFwdCoM = chassis.linearVelocity.dot(forward);
-    const rawAccel = Math.max(-25, Math.min(25, (vFwdCoM - this.prevForwardSpeed) / safeDt));
+    const safeDt = dt > 1 / 240 ? dt : 1 / 240;
+    const vFwdCoM = lv.x * fwdX + lv.z * fwdZ;
+    let rawAccel = (vFwdCoM - this.prevForwardSpeed) / safeDt;
+    if (rawAccel > 25) rawAccel = 25;
+    else if (rawAccel < -25) rawAccel = -25;
     this.prevForwardSpeed = vFwdCoM;
-    this.smoothedLongAccel += (rawAccel - this.smoothedLongAccel) * Math.min(1, safeDt * 12);
-    // Centripetal lateral acceleration: a_lat = v_fwd * omega_y (positive yaw = left turn -> load shifts right)
-    const latAccel = Math.max(-18, Math.min(18, vFwdCoM * chassis.angularVelocity.y));
+    const alpha = safeDt * 12 < 1 ? safeDt * 12 : 1;
+    this.smoothedLongAccel += (rawAccel - this.smoothedLongAccel) * alpha;
+    let latAccel = vFwdCoM * av.y;
+    if (latAccel > 18) latAccel = 18;
+    else if (latAccel < -18) latAccel = -18;
 
-    const clearance = Math.max(0.08, groundClearance);
+    const clearance = groundClearance > 0.08 ? groundClearance : 0.08;
+    const droopStart = clearance * 0.65;
+    const droopSpan = clearance - droopStart > 0.04 ? clearance - droopStart : 0.04;
+    const invMaxSpeed = 1.0 / (maxSpeed > 1 ? maxSpeed : 1);
+    const comZ = chassis.comLocal.z;
+    const mass = chassis.mass;
+
     let groundedCount = 0;
     let leftGrounded = 0;
     let rightGrounded = 0;
     let totalLoadWeight = 0;
     let totalDriveUtilization = 0;
 
-    for (let wi = 0; wi < wheelOffsets.length; wi++) {
-      if (this.wheelsIntact[wi] === false) continue;
+    const wCount = wheelOffsets.length;
+    for (let wi = 0; wi < wCount; wi++) {
+      if (intact[wi] === false) continue;
       const wheel = wheelOffsets[wi];
-      const worldWheelPt = chassis.localToWorldPoint(wheel.pos);
-      // Generous ground check against arena floor (y = 0)
-      if (worldWheelPt.y > groundClearance) continue;
+      const lp = wheel.pos;
+
+      // Rotate wheel local offset to world offset r (inline quaternion rotate, ZERO alloc!)
+      const tx = 2 * (qy * lp.z - qz * lp.y);
+      const ty = 2 * (qz * lp.x - qx * lp.z);
+      const tz = 2 * (qx * lp.y - qy * lp.x);
+      const rx = lp.x + qw * tx + (qy * tz - qz * ty);
+      const ry = lp.y + qw * ty + (qz * tx - qx * tz);
+      const rz = lp.z + qw * tz + (qx * ty - qy * tx);
+
+      const wy = pos.y + ry;
+      if (wy > groundClearance) continue;
       groundedCount++;
-      if (wheel.side === 'left') leftGrounded++;
-      else rightGrounded++;
+      const isRight = wheel.side === 'right';
+      if (isRight) rightGrounded++;
+      else leftGrounded++;
 
-      const r = worldWheelPt.sub(chassis.position);
-      const velAtWheel = chassis.getVelocityAtOffset(r);
+      // Velocity at wheel contact patch: v + omega x r
+      const vWx = lv.x + (av.y * rz - av.z * ry);
+      const vWy = lv.y + (av.z * rx - av.x * rz);
+      const vWz = lv.z + (av.x * ry - av.y * rx);
 
-      // 1. Per-wheel normal load weight: suspension droop curve + static CoM balance + dynamic squat/dive + corner roll transfer
-      const droopStart = clearance * 0.65;
-      const contactComp =
-        worldWheelPt.y <= droopStart
-          ? 1.0
-          : Math.max(0.25, 1.0 - (worldWheelPt.y - droopStart) / Math.max(0.04, clearance - droopStart));
-      const isRear = wheel.pos.z > 0;
-      const staticComShift = Math.max(-0.18, Math.min(0.18, (isRear ? 1 : -1) * chassis.comLocal.z * 0.3));
-      const longShift = (isRear ? 1 : -1) * (this.smoothedLongAccel * 0.014);
-      const latShift = (wheel.side === 'right' ? 1 : -1) * (latAccel * 0.016);
-      const loadFactor = Math.max(0.45, Math.min(1.45, contactComp * (1.0 + staticComShift + longShift + latShift)));
+      // 1. Per-wheel normal load weight: suspension droop curve + static CoM balance + dynamic squat/dive + corner roll
+      let contactComp = 1.0;
+      if (wy > droopStart) {
+        contactComp = 1.0 - (wy - droopStart) / droopSpan;
+        if (contactComp < 0.25) contactComp = 0.25;
+      }
+      const rearSign = lp.z > 0 ? 1 : -1;
+      let staticComShift = rearSign * comZ * 0.3;
+      if (staticComShift > 0.18) staticComShift = 0.18;
+      else if (staticComShift < -0.18) staticComShift = -0.18;
+      const longShift = rearSign * (this.smoothedLongAccel * 0.014);
+      const latShift = (isRight ? 1 : -1) * (latAccel * 0.016);
+      let loadFactor = contactComp * (1.0 + staticComShift + longShift + latShift);
+      if (loadFactor < 0.45) loadFactor = 0.45;
+      else if (loadFactor > 1.45) loadFactor = 1.45;
       totalLoadWeight += loadFactor;
 
       // 2. Subtle rubber tire sidewall vertical damping on hard landing (absorbs chassis chatter!)
-      if (worldWheelPt.y < 0.07 && velAtWheel.y < -0.65) {
-        const dampForce = Math.min(chassis.mass * 24, -velAtWheel.y * chassis.mass * 1.8);
-        chassis.applyForceAtWorldPoint(new Vec3(0, dampForce, 0), worldWheelPt);
+      if (wy < 0.07 && vWy < -0.65) {
+        let dampForce = -vWy * mass * 1.8;
+        const maxDamp = mass * 24;
+        if (dampForce > maxDamp) dampForce = maxDamp;
+        force.y += dampForce;
+        // r x (0, dampForce, 0) = (-rz * dampForce, 0, rx * dampForce)
+        torque.x -= rz * dampForce;
+        torque.z += rx * dampForce;
       }
 
-      const vFwd = velAtWheel.dot(forward);
-      const throttle = wheel.side === 'left' ? this.input.left : this.input.right;
+      const vFwd = vWx * fwdX + vWz * fwdZ;
+      const throttle = isRight ? this.input.right : this.input.left;
       const wheelMaxForce = maxDriveForce * loadFactor;
 
       // 3. Longitudinal drive force (DC motor torque-speed curve scaled by wheel normal load)
       let fDrive = 0;
-      if (Math.abs(throttle) > 0.02) {
+      if (throttle > 0.02 || throttle < -0.02) {
         const targetSpeed = throttle * maxSpeed;
-        const slip = (targetSpeed - vFwd) / Math.max(1, maxSpeed);
-        fDrive = Math.max(-wheelMaxForce, Math.min(wheelMaxForce, slip * wheelMaxForce * 2.8));
+        const slip = (targetSpeed - vFwd) * invMaxSpeed;
+        fDrive = slip * wheelMaxForce * 2.8;
+        if (fDrive > wheelMaxForce) fDrive = wheelMaxForce;
+        else if (fDrive < -wheelMaxForce) fDrive = -wheelMaxForce;
       } else {
-        // Passive braking + rolling resistance when no throttle
         fDrive = -vFwd * wheelMaxForce * 0.2;
       }
 
-      totalDriveUtilization += Math.min(1, Math.abs(fDrive) / Math.max(1, wheelMaxForce));
+      const util = Math.abs(fDrive) / (wheelMaxForce > 1 ? wheelMaxForce : 1);
+      totalDriveUtilization += util < 1 ? util : 1;
 
-      // Apply longitudinal traction at low contact height (gives authentic slight squat/dive pitch!)
-      const forcePt = new Vec3(worldWheelPt.x, chassis.position.y - 0.06, worldWheelPt.z);
-      chassis.applyForceAtWorldPoint(forward.scale(fDrive), forcePt);
+      // Apply longitudinal traction at (rx, -0.06, rz) inline (ZERO allocations!)
+      const fx = fwdX * fDrive;
+      const fz = fwdZ * fDrive;
+      force.x += fx;
+      force.z += fz;
+      // (rx, -0.06, rz) x (fx, 0, fz) = (-0.06*fz, rz*fx - rx*fz, 0.06*fx)
+      torque.x += -0.06 * fz;
+      torque.y += rz * fx - rx * fz;
+      torque.z += 0.06 * fx;
     }
 
-    // 4. Combined Pacejka-Style Traction Circle for lateral tire grip:
-    // High longitudinal slip reduces available lateral cornering grip -> realistic controlled power-slide/drift!
+    // 4. Combined Pacejka-Style Traction Circle for lateral tire grip
     if (groundedCount >= 1) {
       const avgLoad = totalLoadWeight / groundedCount;
       const avgDriveRatio = totalDriveUtilization / groundedCount;
-      // Friction ellipse residual lateral budget: sqrt(1 - 0.55 * driveRatio^2)
-      const lateralBudget = Math.sqrt(Math.max(0.32, 1.0 - 0.55 * avgDriveRatio * avgDriveRatio));
-      const groundedScale = Math.min(1.0, groundedCount / 2.0);
-      const vLatCoM = chassis.linearVelocity.dot(right);
+      const budgetInner = 1.0 - 0.55 * avgDriveRatio * avgDriveRatio;
+      const lateralBudget = Math.sqrt(budgetInner > 0.32 ? budgetInner : 0.32);
+      const groundedScale = groundedCount >= 2 ? 1.0 : 0.5;
+      const vLatCoM = lv.x * rgtX + lv.z * rgtZ;
       const maxLatForce = maxDriveForce * 2.8 * avgLoad * lateralBudget * groundedScale;
-      const fLat = Math.max(
-        -maxLatForce,
-        Math.min(maxLatForce, -vLatCoM * lateralGrip * chassis.mass * lateralBudget * groundedScale)
-      );
-      chassis.applyForce(right.scale(fLat));
+      let fLat = -vLatCoM * lateralGrip * mass * lateralBudget * groundedScale;
+      if (fLat > maxLatForce) fLat = maxLatForce;
+      else if (fLat < -maxLatForce) fLat = -maxLatForce;
+      force.x += rgtX * fLat;
+      force.z += rgtZ * fLat;
     }
 
     // 5. Differential skid-steer yaw control (degrades naturally when wheels on one side are lost!)
@@ -172,18 +227,16 @@ export class DifferentialDriveController {
       const effLeft = leftGrounded > 0 ? this.input.left : 0;
       const effRight = rightGrounded > 0 ? this.input.right : 0;
       const symmetryScale = leftGrounded > 0 && rightGrounded > 0 ? 1.0 : 0.45;
-      const steerDiff = effRight - effLeft; // +right, -left -> +Yaw (CCW, left turn)
-      const targetYawRate = steerDiff * 1.9 * symmetryScale; // up to ~3.8 rad/s max spin
-      const yawErr = targetYawRate - chassis.angularVelocity.y;
-      const tauY = Math.max(
-        -turnTorque * 1.8 * symmetryScale,
-        Math.min(turnTorque * 1.8 * symmetryScale, yawErr * turnTorque * 0.9)
-      );
-      chassis.applyTorque(new Vec3(0, tauY, 0));
-      // Soft cap on runaway yaw spin
-      if (Math.abs(chassis.angularVelocity.y) > 4.5) {
-        chassis.angularVelocity.y = Math.sign(chassis.angularVelocity.y) * 4.5;
-      }
+      const steerDiff = effRight - effLeft;
+      const targetYawRate = steerDiff * 1.9 * symmetryScale;
+      const yawErr = targetYawRate - av.y;
+      const maxTau = turnTorque * 1.8 * symmetryScale;
+      let tauY = yawErr * turnTorque * 0.9;
+      if (tauY > maxTau) tauY = maxTau;
+      else if (tauY < -maxTau) tauY = -maxTau;
+      torque.y += tauY;
+      if (av.y > 4.5) av.y = 4.5;
+      else if (av.y < -4.5) av.y = -4.5;
     }
   }
 }
@@ -228,9 +281,16 @@ export class SpinWeaponController {
     joint.motorSpeed = this.active ? targetOmega : 0;
 
     if (gyroCoupling > 0) {
-      const L = weaponBody.getAngularMomentum();
-      const tauGyro = chassis.angularVelocity.cross(L).scale(-gyroCoupling);
-      chassis.applyTorque(tauGyro);
+      // Inline L = I_world * w_weapon, tauGyro = -gyroCoupling * (w_chassis x L) — ZERO allocations!
+      const I = weaponBody.worldInertia.m;
+      const ww = weaponBody.angularVelocity;
+      const lx = I[0] * ww.x + I[1] * ww.y + I[2] * ww.z;
+      const ly = I[3] * ww.x + I[4] * ww.y + I[5] * ww.z;
+      const lz = I[6] * ww.x + I[7] * ww.y + I[8] * ww.z;
+      const cw = chassis.angularVelocity;
+      chassis.torque.x -= (cw.y * lz - cw.z * ly) * gyroCoupling;
+      chassis.torque.y -= (cw.z * lx - cw.x * lz) * gyroCoupling;
+      chassis.torque.z -= (cw.x * ly - cw.y * lx) * gyroCoupling;
     }
   }
 }

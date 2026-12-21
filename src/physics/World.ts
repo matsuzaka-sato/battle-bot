@@ -1,12 +1,19 @@
 import { Vec3 } from './math/Vec3';
+import { Quat } from './math/Quat';
 import { RigidBody } from './core/RigidBody';
+import { ColliderInstance } from './core/Shape';
 import {
-  aabbOverlap,
-  computeColliderAABB,
-  computeColliderWorldTransform,
+  AABB,
+  computeColliderAABBInto,
+  computeColliderWorldTransformInto,
 } from './collision/AABB';
-import { detectCollision } from './collision/ConvexSAT';
-import { CollisionImpactEvent, ContactManifold } from './collision/Contact';
+import {
+  beginNarrowPhaseBuffer,
+  createSATPolyCache,
+  detectCollision,
+  SATPolyCache,
+} from './collision/ConvexSAT';
+import { CollisionImpactEvent, ContactManifold, WorldTransform } from './collision/Contact';
 import {
   ContactSolver,
   DEFAULT_SOLVER_SETTINGS,
@@ -26,16 +33,30 @@ export interface WorldStats {
   maxImpulseThisStep: number;
 }
 
+interface BroadPhaseEntry {
+  colUid: number;
+  body: RigidBody;
+  collider: ColliderInstance;
+  tf: WorldTransform;
+  aabb: AABB;
+  satCache: SATPolyCache;
+  // Snapshot for skipping static body transform/AABB/SAT recomputation
+  staticPx: number; staticPy: number; staticPz: number;
+  staticQx: number; staticQy: number; staticQz: number; staticQw: number;
+  staticCached: boolean;
+}
+
 /**
- * Main 3D Rigid Body Physics World.
+ * High-Performance 3D Rigid Body Physics World.
  * Pipeline per substep:
  *   1. Pre-step callbacks (motors, drive tires, AI forces)
  *   2. Integrate forces/torques + Implicit Gyroscopic step -> velocities
- *   3. Broad-phase AABB + Narrow-phase 3D SAT & Sutherland-Hodgman Manifolds
- *   4. Prepare Contact & Joint Constraints (Warm Starting)
- *   5. Sequential Impulse Velocity Solver (N iterations)
- *   6. Integrate positions & exponential-map quaternions
- *   7. Position projection & Impact event collection
+ *   3. Broad-phase 1D Sweep-and-Prune (SAP) Swept AABB + Narrow-phase O(1) Box/Poly 3D SAT
+ *   4. Prepare Contact & Joint Constraints (Precomputed Jacobians + Warm Starting)
+ *   5. Zero-GC Sequential Impulse Velocity Solver (N iterations)
+ *   5b. Zero-GC Split-Impulse Pseudo-Velocity Stabilization
+ *   6. In-place integrate positions & exponential-map quaternions
+ *   7. Deep-overlap fallback projection & Impact event collection
  */
 export class PhysicsWorld {
   public gravity: Vec3 = new Vec3(0, -9.81, 0);
@@ -62,8 +83,17 @@ export class PhysicsWorld {
   private preStepHooks: ((dt: number) => void)[] = [];
   private impactListeners: ((events: CollisionImpactEvent[]) => void)[] = [];
 
+  // Persistent broad-phase SAP table & zero-alloc numeric joined-pair filter
+  private bpEntries: BroadPhaseEntry[] = [];
+  private bpEntryMap = new Map<ColliderInstance, BroadPhaseEntry>();
+  private bpStructureDirty = true;
+  private joinedPairs = new Set<number>();
+  private substepStamp = 0;
+  private static nextColUid = 1;
+
   addBody(body: RigidBody): RigidBody {
     this.bodies.push(body);
+    this.bpStructureDirty = true;
     return body;
   }
 
@@ -72,6 +102,7 @@ export class PhysicsWorld {
     this.joints = this.joints.filter(
       (j) => j.bodyA.id !== bodyId && j.bodyB.id !== bodyId
     );
+    this.bpStructureDirty = true;
   }
 
   addJoint(joint: PhysicsJoint): PhysicsJoint {
@@ -94,7 +125,56 @@ export class PhysicsWorld {
     this.impactListeners = [];
     this.lastManifolds = [];
     this.lastImpacts = [];
+    this.bpEntries = [];
+    this.bpEntryMap.clear();
+    this.bpStructureDirty = true;
+    this.joinedPairs.clear();
     this.solver.clearCache();
+  }
+
+  private syncBroadPhaseEntries(): void {
+    // Check if any body gained/lost colliders dynamically
+    let totalCols = 0;
+    for (let i = 0; i < this.bodies.length; i++) {
+      totalCols += this.bodies[i].colliders.length;
+    }
+    if (!this.bpStructureDirty && totalCols === this.bpEntries.length) return;
+    this.bpStructureDirty = false;
+
+    const nextEntries: BroadPhaseEntry[] = [];
+    const alive = new Set<ColliderInstance>();
+
+    for (let bi = 0; bi < this.bodies.length; bi++) {
+      const body = this.bodies[bi];
+      const cols = body.colliders;
+      for (let ci = 0; ci < cols.length; ci++) {
+        const col = cols[ci];
+        alive.add(col);
+        let entry = this.bpEntryMap.get(col);
+        if (!entry || entry.body !== body) {
+          entry = {
+            colUid: PhysicsWorld.nextColUid++,
+            body,
+            collider: col,
+            tf: { position: new Vec3(), orientation: new Quat() },
+            aabb: { minX: 0, minY: 0, minZ: 0, maxX: 0, maxY: 0, maxZ: 0 },
+            satCache: createSATPolyCache(),
+            staticPx: NaN, staticPy: NaN, staticPz: NaN,
+            staticQx: NaN, staticQy: NaN, staticQz: NaN, staticQw: NaN,
+            staticCached: false,
+          };
+          this.bpEntryMap.set(col, entry);
+        }
+        nextEntries.push(entry);
+      }
+    }
+
+    if (this.bpEntryMap.size > alive.size) {
+      for (const k of this.bpEntryMap.keys()) {
+        if (!alive.has(k)) this.bpEntryMap.delete(k);
+      }
+    }
+    this.bpEntries = nextEntries;
   }
 
   /**
@@ -102,196 +182,307 @@ export class PhysicsWorld {
    */
   step(dt: number): void {
     const t0 = performance.now();
-    const subDt = dt / Math.max(1, this.substeps);
+    const subCount = this.substeps > 1 ? this.substeps : 1;
+    const subDt = dt / subCount;
     let maxImpulseOverall = 0;
     const allImpacts: CollisionImpactEvent[] = [];
 
-    for (const b of this.bodies) {
-      b.lastImpulseMagnitude = 0;
+    const bodies = this.bodies;
+    const bodyLen = bodies.length;
+    for (let i = 0; i < bodyLen; i++) {
+      bodies[i].lastImpulseMagnitude = 0;
     }
 
-    for (let s = 0; s < this.substeps; s++) {
+    const joints = this.joints;
+    const jointLen = joints.length;
+    const hooks = this.preStepHooks;
+    const hookLen = hooks.length;
+    const velIters = this.settings.velocityIterations;
+    const posIters = this.settings.positionIterations;
+    const slop = this.settings.penetrationSlop;
+
+    for (let s = 0; s < subCount; s++) {
       // 1. Pre-step subsystems (wheel traction, weapon spin motors, etc.)
-      for (const hook of this.preStepHooks) {
-        hook(subDt);
+      for (let hi = 0; hi < hookLen; hi++) {
+        hooks[hi](subDt);
       }
 
       // 2. Integrate Forces & Gyroscopic Torques -> Velocities
-      for (const b of this.bodies) {
-        b.integrateVelocities(this.gravity, subDt);
+      for (let bi = 0; bi < bodyLen; bi++) {
+        bodies[bi].integrateVelocities(this.gravity, subDt);
       }
 
-      // 3. Collision Detection (Velocity-Expanded Swept AABB + Narrow-Phase 3D SAT)
+      // 3. Collision Detection (1D SAP Swept AABB + Cached O(1) Box/Poly 3D SAT)
       const manifolds = this.detectAllCollisions(subDt);
       this.lastManifolds = manifolds;
 
-      // 4. Prepare Constraints (Contacts + Joints with Warm Starting)
+      // 4. Prepare Constraints (Contacts + Joints with Precomputed Jacobians & Warm Starting)
       this.solver.prepare(manifolds, subDt, this.settings);
-      for (const j of this.joints) {
+      for (let ji = 0; ji < jointLen; ji++) {
+        const j = joints[ji];
         if (!j.broken) j.prepare(subDt);
       }
 
-      // 5. Sequential Impulse Velocity Iterations (Real Velocities + Static/Dynamic/Twist Friction)
-      for (let it = 0; it < this.settings.velocityIterations; it++) {
-        for (const j of this.joints) {
-          if (!j.broken) j.solveVelocity();
+      // 5. Zero-GC Sequential Impulse Velocity Iterations (with adaptive early convergence!)
+      for (let it = 0; it < velIters; it++) {
+        let maxDelta = 0;
+        for (let ji = 0; ji < jointLen; ji++) {
+          const j = joints[ji];
+          if (!j.broken) {
+            const jd = j.solveVelocity();
+            if (jd > maxDelta) maxDelta = jd;
+          }
         }
-        this.solver.solveVelocityIteration();
+        const cd = this.solver.solveVelocityIteration();
+        if (cd > maxDelta) maxDelta = cd;
+        if (it >= 4 && maxDelta < 1e-4) break;
       }
 
-      // 5b. Split-Impulse Pseudo-Velocity Penetration Solver (full angular coupling, ZERO artificial bounce!)
-      for (let pit = 0; pit < this.settings.positionIterations; pit++) {
+      // 5b. Zero-GC Split-Impulse Pseudo-Velocity Penetration Solver (zero artificial bounce!)
+      for (let pit = 0; pit < posIters; pit++) {
         this.solver.solvePseudoVelocityIteration();
       }
 
-      // 6. Integrate Positions & Quaternions (applies v + v_pseudo and discards v_pseudo)
-      for (const b of this.bodies) {
-        b.integratePosition(subDt);
+      // 6. In-place Integrate Positions & Quaternions (applies v + v_pseudo and discards v_pseudo)
+      for (let bi = 0; bi < bodyLen; bi++) {
+        bodies[bi].integratePosition(subDt);
       }
 
       // 7. Gentle deep-overlap safety net for extreme multi-body pileups (> 4 * slop only)
-      this.solver.solvePositionProjection(this.settings.penetrationSlop);
+      this.solver.solvePositionProjection(slop);
 
       // 8. Finalize warm cache & collect impact impulses
-      const impacts = this.solver.finalizeAndCollectImpacts();
-      for (const ev of impacts) {
-        allImpacts.push(ev);
-        if (ev.normalImpulse > maxImpulseOverall) {
-          maxImpulseOverall = ev.normalImpulse;
-        }
+      const prevCount = allImpacts.length;
+      this.solver.finalizeAndCollectImpacts(allImpacts);
+      for (let ei = prevCount; ei < allImpacts.length; ei++) {
+        const imp = allImpacts[ei].normalImpulse;
+        if (imp > maxImpulseOverall) maxImpulseOverall = imp;
       }
     }
 
     this.lastImpacts = allImpacts;
     if (allImpacts.length > 0) {
-      for (const listener of this.impactListeners) {
-        listener(allImpacts);
+      const listeners = this.impactListeners;
+      for (let li = 0; li < listeners.length; li++) {
+        listeners[li](allImpacts);
       }
     }
 
-    // Update Telemetry Stats
+    // Update Telemetry Stats (inline, zero allocations!)
     let totalKE = 0;
     let totalRotKE = 0;
-    for (const b of this.bodies) {
-      const ke = b.getKineticEnergy();
-      totalKE += ke.total;
-      totalRotKE += ke.rotational;
+    for (let bi = 0; bi < bodyLen; bi++) {
+      const b = bodies[bi];
+      if (b.type !== 'dynamic') continue;
+      const lv = b.linearVelocity;
+      const av = b.angularVelocity;
+      const I = b.worldInertia.m;
+      const lin = 0.5 * b.mass * (lv.x * lv.x + lv.y * lv.y + lv.z * lv.z);
+      const rot = 0.5 * (
+        av.x * (I[0] * av.x + I[1] * av.y + I[2] * av.z) +
+        av.y * (I[3] * av.x + I[4] * av.y + I[5] * av.z) +
+        av.z * (I[6] * av.x + I[7] * av.y + I[8] * av.z)
+      );
+      totalKE += lin + rot;
+      totalRotKE += rot;
     }
 
     let totalPoints = 0;
-    for (const m of this.lastManifolds) totalPoints += m.points.length;
+    const lm = this.lastManifolds;
+    for (let mi = 0; mi < lm.length; mi++) totalPoints += lm[mi].points.length;
 
     let brokenJoints = 0;
-    for (const j of this.joints) {
-      if (j.broken) brokenJoints++;
+    for (let ji = 0; ji < jointLen; ji++) {
+      if (joints[ji].broken) brokenJoints++;
     }
 
-    this.stats = {
-      stepTimeMs: performance.now() - t0,
-      bodyCount: this.bodies.length,
-      contactManifoldCount: this.lastManifolds.length,
-      contactPointCount: totalPoints,
-      jointCount: this.joints.length,
-      brokenJointCount: brokenJoints,
-      totalKineticEnergy: totalKE,
-      totalRotationalEnergy: totalRotKE,
-      maxImpulseThisStep: maxImpulseOverall,
-    };
+    this.stats.stepTimeMs = performance.now() - t0;
+    this.stats.bodyCount = bodyLen;
+    this.stats.contactManifoldCount = lm.length;
+    this.stats.contactPointCount = totalPoints;
+    this.stats.jointCount = jointLen;
+    this.stats.brokenJointCount = brokenJoints;
+    this.stats.totalKineticEnergy = totalKE;
+    this.stats.totalRotationalEnergy = totalRotKE;
+    this.stats.maxImpulseThisStep = maxImpulseOverall;
   }
 
   private detectAllCollisions(subDt: number): ContactManifold[] {
+    this.syncBroadPhaseEntries();
+    beginNarrowPhaseBuffer();
+    const stamp = ++this.substepStamp;
+    const entries = this.bpEntries;
+    const n = entries.length;
     const manifolds: ContactManifold[] = [];
 
-    // Precompute world transforms and Velocity-Expanded Swept AABBs for all colliders
-    const entries: {
-      body: RigidBody;
-      collider: import('./core/Shape').ColliderInstance;
-      tf: import('./collision/Contact').WorldTransform;
-      aabb: import('./collision/AABB').AABB;
-    }[] = [];
+    // 1. Update world transforms & velocity-expanded swept AABBs in-place (static bodies cached!)
+    for (let i = 0; i < n; i++) {
+      const e = entries[i];
+      const body = e.body;
+      const col = e.collider;
 
-    for (const body of this.bodies) {
-      const isDynamic = body.type === 'dynamic';
-      const dx = isDynamic ? Math.max(-0.8, Math.min(0.8, body.linearVelocity.x * subDt * 1.15)) : 0;
-      const dy = isDynamic ? Math.max(-0.8, Math.min(0.8, body.linearVelocity.y * subDt * 1.15)) : 0;
-      const dz = isDynamic ? Math.max(-0.8, Math.min(0.8, body.linearVelocity.z * subDt * 1.15)) : 0;
-      const awx = isDynamic ? Math.abs(body.angularVelocity.x) : 0;
-      const awy = isDynamic ? Math.abs(body.angularVelocity.y) : 0;
-      const awz = isDynamic ? Math.abs(body.angularVelocity.z) : 0;
-
-      for (const col of body.colliders) {
-        const tf = computeColliderWorldTransform(body.position, body.orientation, col);
-        const aabb = computeColliderAABB(col, tf);
-        if (isDynamic) {
-          if (dx < 0) aabb.minX += dx; else aabb.maxX += dx;
-          if (dy < 0) aabb.minY += dy; else aabb.maxY += dy;
-          if (dz < 0) aabb.minZ += dz; else aabb.maxZ += dz;
+      if (body.type === 'static') {
+        const bp = body.position;
+        const bo = body.orientation;
+        if (
+          !e.staticCached ||
+          bp.x !== e.staticPx || bp.y !== e.staticPy || bp.z !== e.staticPz ||
+          bo.x !== e.staticQx || bo.y !== e.staticQy || bo.z !== e.staticQz || bo.w !== e.staticQw
+        ) {
+          computeColliderWorldTransformInto(bp, bo, col, e.tf);
+          computeColliderAABBInto(col, e.tf, e.aabb);
+          e.staticPx = bp.x; e.staticPy = bp.y; e.staticPz = bp.z;
+          e.staticQx = bo.x; e.staticQy = bo.y; e.staticQz = bo.z; e.staticQw = bo.w;
+          e.staticCached = true;
+          e.satCache.stamp = -1; // invalidate SAT cache only when static body actually moved
         }
-        // Axis-exact 3D rotational swept padding: |omega x r| per axis (horizontal spinners expand X/Z, not into floor Y!)
+        continue;
+      }
+
+      computeColliderWorldTransformInto(body.position, body.orientation, col, e.tf);
+      computeColliderAABBInto(col, e.tf, e.aabb);
+
+      const isDynamic = body.type === 'dynamic';
+      const aabb = e.aabb;
+      if (isDynamic) {
+        const lv = body.linearVelocity;
+        let dx = lv.x * subDt * 1.15;
+        let dy = lv.y * subDt * 1.15;
+        let dz = lv.z * subDt * 1.15;
+        if (dx > 0.8) dx = 0.8; else if (dx < -0.8) dx = -0.8;
+        if (dy > 0.8) dy = 0.8; else if (dy < -0.8) dy = -0.8;
+        if (dz > 0.8) dz = 0.8; else if (dz < -0.8) dz = -0.8;
+        if (dx < 0) aabb.minX += dx; else aabb.maxX += dx;
+        if (dy < 0) aabb.minY += dy; else aabb.maxY += dy;
+        if (dz < 0) aabb.minZ += dz; else aabb.maxZ += dz;
+
+        const av = body.angularVelocity;
+        const awx = av.x < 0 ? -av.x : av.x;
+        const awy = av.y < 0 ? -av.y : av.y;
+        const awz = av.z < 0 ? -av.z : av.z;
         const extX = (aabb.maxX - aabb.minX) * 0.5;
         const extY = (aabb.maxY - aabb.minY) * 0.5;
         const extZ = (aabb.maxZ - aabb.minZ) * 0.5;
         const weaponPad = col.tag === 'player-weapon' || col.tag === 'enemy-weapon' ? 0.09 : 0;
-        const padX = Math.max(weaponPad, isDynamic ? Math.min(0.35, (awy * extZ + awz * extY) * subDt * 0.65) : 0);
-        const padY = Math.max(weaponPad, isDynamic ? Math.min(0.35, (awz * extX + awx * extZ) * subDt * 0.65) : 0);
-        const padZ = Math.max(weaponPad, isDynamic ? Math.min(0.35, (awx * extY + awy * extX) * subDt * 0.65) : 0);
+        let rpx = (awy * extZ + awz * extY) * subDt * 0.65;
+        let rpy = (awz * extX + awx * extZ) * subDt * 0.65;
+        let rpz = (awx * extY + awy * extX) * subDt * 0.65;
+        if (rpx > 0.35) rpx = 0.35;
+        if (rpy > 0.35) rpy = 0.35;
+        if (rpz > 0.35) rpz = 0.35;
+        const padX = weaponPad > rpx ? weaponPad : rpx;
+        const padY = weaponPad > rpy ? weaponPad : rpy;
+        const padZ = weaponPad > rpz ? weaponPad : rpz;
         if (padX > 0.004) { aabb.minX -= padX; aabb.maxX += padX; }
         if (padY > 0.004) { aabb.minY -= padY; aabb.maxY += padY; }
         if (padZ > 0.004) { aabb.minZ -= padZ; aabb.maxZ += padZ; }
-        entries.push({ body, collider: col, tf, aabb });
+      } else if (col.tag === 'player-weapon' || col.tag === 'enemy-weapon') {
+        aabb.minX -= 0.09; aabb.maxX += 0.09;
+        aabb.minY -= 0.09; aabb.maxY += 0.09;
+        aabb.minZ -= 0.09; aabb.maxZ += 0.09;
       }
     }
 
-    // Build set of non-colliding body pairs connected by active joints
-    const joinedPairs = new Set<string>();
-    for (const j of this.joints) {
-      if (j.broken) continue;
-      const a = j.bodyA.id < j.bodyB.id ? j.bodyA.id : j.bodyB.id;
-      const b = j.bodyA.id < j.bodyB.id ? j.bodyB.id : j.bodyA.id;
-      joinedPairs.add(`${a}::${b}`);
+    // 2. 1D Sweep-and-Prune (SAP): Insertion sort by aabb.minX — O(N) on coherent frames!
+    for (let i = 1; i < n; i++) {
+      const key = entries[i];
+      const keyMinX = key.aabb.minX;
+      let j = i - 1;
+      while (j >= 0 && entries[j].aabb.minX > keyMinX) {
+        entries[j + 1] = entries[j];
+        j--;
+      }
+      entries[j + 1] = key;
     }
 
-    const n = entries.length;
+    // 3. Build numeric joined-body exclusion set (ZERO string allocations!)
+    const joinedPairs = this.joinedPairs;
+    joinedPairs.clear();
+    const joints = this.joints;
+    const hasJoints = joints.length > 0;
+    if (hasJoints) {
+      for (let ji = 0; ji < joints.length; ji++) {
+        const j = joints[ji];
+        if (j.broken) continue;
+        const ua = j.bodyA.uid;
+        const ub = j.bodyB.uid;
+        joinedPairs.add(ua < ub ? ua * 1048576 + ub : ub * 1048576 + ua);
+      }
+    }
+    const checkJoined = joinedPairs.size > 0;
+
+    // 4. Sweep overlapping X-intervals and run cached Narrow-Phase 3D SAT
     for (let i = 0; i < n; i++) {
       const eA = entries[i];
+      const bA = eA.body;
+      const aabbA = eA.aabb;
+      const maxXA = aabbA.maxX;
+      const minYA = aabbA.minY, maxYA = aabbA.maxY;
+      const minZA = aabbA.minZ, maxZA = aabbA.maxZ;
+      const isStaticA = bA.type === 'static';
+      const grpA = bA.collisionGroup;
+      const maskA = bA.collisionMask;
+      const uidA = bA.uid;
+
       for (let j = i + 1; j < n; j++) {
         const eB = entries[j];
+        const aabbB = eB.aabb;
+        // SAP early termination: all subsequent entries have minX > maxXA!
+        if (aabbB.minX > maxXA) break;
 
-        // Skip same body
-        if (eA.body === eB.body) continue;
-        // Skip static-static
-        if (eA.body.type === 'static' && eB.body.type === 'static') continue;
-        // Collision group/mask filter
-        if (
-          (eA.body.collisionGroup & eB.body.collisionMask) === 0 ||
-          (eB.body.collisionGroup & eA.body.collisionMask) === 0
-        ) {
+        // Inline Y and Z AABB overlap test
+        if (minYA > aabbB.maxY || maxYA < aabbB.minY || minZA > aabbB.maxZ || maxZA < aabbB.minZ) {
           continue;
         }
-        // Skip bodies connected by an unbroken joint
-        const pKey =
-          eA.body.id < eB.body.id
-            ? `${eA.body.id}::${eB.body.id}`
-            : `${eB.body.id}::${eA.body.id}`;
-        if (joinedPairs.has(pKey)) continue;
 
-        // Broad-phase AABB overlap
-        if (!aabbOverlap(eA.aabb, eB.aabb)) continue;
+        const bB = eB.body;
+        if (bA === bB) continue;
+        if (isStaticA && bB.type === 'static') continue;
+        if ((grpA & bB.collisionMask) === 0 || (bB.collisionGroup & maskA) === 0) continue;
 
-        // Narrow-phase 3D SAT collision (with dynamic velocity-scaled speculative margin)
+        if (checkJoined) {
+          const uidB = bB.uid;
+          const pKey = uidA < uidB ? uidA * 1048576 + uidB : uidB * 1048576 + uidA;
+          if (joinedPairs.has(pKey)) continue;
+        }
+
+        // Canonicalize pair order by colUid so pairId, warm-starting, and SAT hysteresis are 100% SAP-invariant!
+        const swap = eA.colUid > eB.colUid;
+        const first = swap ? eB : eA;
+        const second = swap ? eA : eB;
+        const pairId = first.colUid * 1048576 + second.colUid;
         const manifold = detectCollision(
-          eA.body,
-          eA.collider,
-          eA.tf,
-          eB.body,
-          eB.collider,
-          eB.tf,
-          subDt
+          first.body,
+          first.collider,
+          first.tf,
+          second.body,
+          second.collider,
+          second.tf,
+          subDt,
+          first.satCache,
+          second.satCache,
+          first.body.type === 'static' ? 0 : stamp,
+          second.body.type === 'static' ? 0 : stamp,
+          pairId
         );
         if (manifold && manifold.points.length > 0) {
           manifolds.push(manifold);
         }
       }
+    }
+
+    // 5. Deterministic canonical manifold ordering (O(M) integer insertion sort by pairId):
+    // Guarantees identical Gauss-Seidel solve order regardless of SAP X-axis swaps (critical for PvP CSP!).
+    const mLen = manifolds.length;
+    for (let i = 1; i < mLen; i++) {
+      const keyM = manifolds[i];
+      const keyId = keyM.pairId ?? 0;
+      let j = i - 1;
+      while (j >= 0 && (manifolds[j].pairId ?? 0) > keyId) {
+        manifolds[j + 1] = manifolds[j];
+        j--;
+      }
+      manifolds[j + 1] = keyM;
     }
 
     return manifolds;
