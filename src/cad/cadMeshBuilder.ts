@@ -942,6 +942,77 @@ export function buildCADRobotMeshes(
 
   // Extra per-block PBR materials allocated for photo-scratch mode (cleaned up on dispose!)
   const customBlockMats: THREE.MeshStandardMaterial[] = [];
+  let battleScratchBumpTex: THREE.CanvasTexture | null = null;
+  const getBattleScratchBumpTex = (): THREE.CanvasTexture | null => {
+    if (battleScratchBumpTex) return battleScratchBumpTex;
+    if (typeof document === 'undefined') return null;
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#808080';
+    ctx.fillRect(0, 0, 256, 256);
+    // Deep metallic gouges & battle scratches
+    for (let i = 0; i < 65; i++) {
+      const x1 = Math.random() * 256;
+      const y1 = Math.random() * 256;
+      const ang = (Math.random() - 0.5) * Math.PI * 0.8;
+      const len = 18 + Math.random() * 85;
+      ctx.strokeStyle = i % 3 === 0 ? '#111111' : '#e5e7eb';
+      ctx.lineWidth = 0.8 + Math.random() * 2.2;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x1 + Math.cos(ang) * len, y1 + Math.sin(ang) * len);
+      ctx.stroke();
+    }
+    // Impact pits
+    for (let i = 0; i < 24; i++) {
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(Math.random() * 256, Math.random() * 256, 1.5 + Math.random() * 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    battleScratchBumpTex = tex;
+    return tex;
+  };
+
+  const scorchColor = new THREE.Color('#1c1917');
+  const applyPartDamageVisualWear = (part: { hp: number; maxHp: number; mesh: THREE.Object3D }) => {
+    const dmgRatio = Math.max(0, Math.min(1, 1 - part.hp / Math.max(1, part.maxHp)));
+    if (dmgRatio < 0.08) return;
+    const scratchTex = getBattleScratchBumpTex();
+    part.mesh.traverse((child: THREE.Object3D) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      const rawMat = child.material;
+      if (!(rawMat instanceof THREE.MeshStandardMaterial)) return;
+      let mat = rawMat;
+      if (!mat.userData.__damageCloned) {
+        const cloned = mat.clone();
+        cloned.userData = {
+          ...mat.userData,
+          __damageCloned: true,
+          __origColorHex: mat.color.getHex(),
+          __origRoughness: mat.roughness,
+        };
+        customBlockMats.push(cloned);
+        child.material = cloned;
+        mat = cloned;
+      }
+      const origHex = (mat.userData.__origColorHex as number) ?? mat.color.getHex();
+      const origRough = (mat.userData.__origRoughness as number) ?? mat.roughness;
+      mat.color.setHex(origHex).lerp(scorchColor, dmgRatio * 0.48);
+      mat.roughness = Math.min(0.96, origRough + dmgRatio * 0.36);
+      if (scratchTex) {
+        mat.bumpMap = scratchTex;
+        mat.bumpScale = 0.02 + dmgRatio * 0.095;
+        mat.needsUpdate = true;
+      }
+    });
+  };
   const getCustomBlockMat = (hexColor: string, isEmissive?: boolean): THREE.MeshStandardMaterial => {
     if (options?.clayPreview) return clayMat!;
     const baseMat = isEmissive ? pbr.materials['accent-neon'] : pbr.materials['armor-primary'];
@@ -3794,6 +3865,7 @@ export function buildCADRobotMeshes(
       const spatialFactor = Math.max(0.18, Math.exp(-dist * 1.15) * (rank === 0 ? 1.2 : 0.85));
       const dmg = baseDamage * spatialFactor * spec.damageScale;
       part.hp = Math.max(0, part.hp - dmg);
+      if (part.hp > 0) applyPartDamageVisualWear(part);
 
       if (part.hp <= 0 && !part.isCoreAnchor) {
         part.detached = true;
@@ -3883,6 +3955,7 @@ export function buildCADRobotMeshes(
       const falloff = Math.max(0.22, Math.exp(-dist * 0.85));
       const dmg = baseShock * falloff * (isSusp ? 1.35 : 0.45);
       part.hp = Math.max(0, part.hp - dmg);
+      if (part.hp > 0) applyPartDamageVisualWear(part);
 
       if (part.hp <= 0 && !part.isCoreAnchor) {
         part.detached = true;
@@ -4081,6 +4154,7 @@ export function buildCADRobotMeshes(
       pbr.dispose();
       clayMat?.dispose();
       clayWeaponMat?.dispose();
+      battleScratchBumpTex?.dispose();
       for (const m of customBlockMats) m.dispose();
     },
   };

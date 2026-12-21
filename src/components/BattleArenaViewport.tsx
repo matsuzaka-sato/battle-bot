@@ -13,6 +13,14 @@ import {
 import { spawnCADBlueprintArena } from '../cad/cadPhysicsSpawner';
 import { buildBattleBoxArena } from './buildBattleBoxArena';
 import {
+  playHeavyHammerSlam,
+  playMetalClang,
+  playPartDetach,
+  playPneumaticFlip,
+  playSawGrind,
+  unlockCombatAudio,
+} from '../audio/combatAudio';
+import {
   evaluateCombatImpactDamage,
   evaluateImmobilizationState,
   evaluateMatchOutcome,
@@ -468,6 +476,7 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     let detachmentEventCounter = 0;
 
     const spawnDetachedDebris = (events: DetachedDebrisEvent[], side: 'player' | 'enemy') => {
+      if (events.length > 0) playPartDetach();
       if (events.length > 0) detachmentEventCounter++;
       const now = new Date();
       const ts = `${now.getMinutes().toString().padStart(2, '0')}:${now
@@ -652,6 +661,36 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         if (combatEval.reason === 'weapon' || ev.normalImpulse > 32) {
           impactFlash = Math.min(1.0, impactFlash + Math.min(0.85, ev.normalImpulse / 65));
           camShake = Math.min(0.18, camShake + Math.min(0.14, ev.normalImpulse / 280));
+        }
+
+        // Realistic Web Audio Combat Sound Effects
+        const sndIntensity = Math.min(1.0, Math.max(0.25, ev.normalImpulse / 75));
+        if (combatEval.reason === 'weapon') {
+          const isPlayerHit = tagA === 'player-weapon' || tagB === 'player-weapon';
+          const isEnemyHit = tagA === 'enemy-weapon' || tagB === 'enemy-weapon';
+          const activeWt = isPlayerHit ? blueprint.weaponType : activeEnemyBp.weaponType;
+          const isHammerHit =
+            (isPlayerHit && arena.isPlayerOverheadStrike) ||
+            (isEnemyHit && arena.isEnemyOverheadStrike) ||
+            activeWt === 'overhead-hammer' ||
+            activeWt === 'hydraulic-crusher';
+          const isSawHit =
+            activeWt === 'vertical-saw' ||
+            activeWt === 'horizontal-spinner' ||
+            activeWt === 'vertical-drum' ||
+            activeWt === 'fullbody-spinner' ||
+            activeWt === 'twin-vertical-disc' ||
+            activeWt === 'hammersaw' ||
+            activeWt === 'articulated-spinner';
+          if (isHammerHit) {
+            playHeavyHammerSlam(sndIntensity);
+          }
+          if (isSawHit) {
+            playSawGrind(sndIntensity);
+          }
+          playMetalClang(sndIntensity * 0.9);
+        } else if (ev.normalImpulse >= 18) {
+          playMetalClang(sndIntensity * 0.65);
         }
 
         const hitPos3 = new THREE.Vector3(ev.point.x, ev.point.y, ev.point.z);
@@ -1753,6 +1792,13 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     <div
       ref={mountRef}
       className="w-full h-full"
+      onPointerDown={() => unlockCombatAudio()}
+      onKeyDown={(e) => {
+        unlockCombatAudio();
+        if (e.code === 'Space' && blueprint.weaponType === 'pneumatic-flipper') {
+          playPneumaticFlip();
+        }
+      }}
       onContextMenu={(e) => e.preventDefault()}
     />
   );
