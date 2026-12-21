@@ -1073,14 +1073,7 @@ export function buildCADRobotMeshes(
       const origRough = (mat.userData.__origRoughness as number) ?? mat.roughness;
       mat.color.setHex(origHex).lerp(scorchColor, dmgRatio * 0.45);
       mat.roughness = Math.min(0.96, origRough + dmgRatio * 0.36);
-      if (scratchTex) {
-        if (!mat.userData.__scratchBound) {
-          mat.bumpMap = scratchTex;
-          mat.userData.__scratchBound = true;
-          mat.needsUpdate = true;
-        }
-        mat.bumpScale = 0.02 + dmgRatio * 0.095;
-      }
+      mat.bumpScale = Math.min(0.11, mat.bumpScale + dmgRatio * 0.04);
     });
 
     // Stamp prominent 3D scratch decal directly on the struck face of the closest hit parts!

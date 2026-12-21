@@ -517,9 +517,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     const sparkMatB = new THREE.MeshBasicMaterial({ color: '#f97316' });
     const sparkMatC = new THREE.MeshBasicMaterial({ color: '#ffffff' });
 
-    // Dynamic Camera FOV Punch & Hit-Stop
+    // Dynamic Camera FOV Punch
     let camFovKick = 0;
-    let hitStopTimer = 0;
 
     // Progressive HP-Based Smoke System (80% -> 60% -> 40% -> 30% intensifies!)
     const smokeGroup = new THREE.Group();
@@ -697,11 +696,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
 
         if (combatEval.reason === 'weapon' || ev.normalImpulse > 28) {
           impactFlash = Math.min(1.0, impactFlash + Math.min(0.95, ev.normalImpulse / 55));
-          camShake = Math.min(0.32, camShake + Math.min(0.22, ev.normalImpulse / 170));
-          camFovKick = Math.min(3.4, camFovKick + Math.min(2.4, ev.normalImpulse / 30));
-          if (multiplayerMode === 'offline' && combatEval.reason === 'weapon' && ev.normalImpulse > 48) {
-            hitStopTimer = Math.max(hitStopTimer, 0.036);
-          }
+          camShake = Math.min(0.28, camShake + Math.min(0.18, ev.normalImpulse / 190));
+          camFovKick = Math.min(2.8, camFovKick + Math.min(2.0, ev.normalImpulse / 35));
         }
 
         // Realistic Web Audio Combat Sound Effects
@@ -1633,17 +1629,13 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           builtEnemy.chassisGroup.quaternion.slerp(tmpTargetQuat, lerpAlpha);
         }
       } else if (multiplayerMode === 'offline') {
-        // === OFFLINE MODE: Standard requestAnimationFrame accumulator (with brief 38ms hit-stop on massive hits!) ===
-        if (hitStopTimer > 0) {
-          hitStopTimer = Math.max(0, hitStopTimer - rawDt);
-        } else {
-          accumulator += rawDt;
-          let steps = 0;
-          while (accumulator >= FIXED_DT && steps < 4) {
-            stepAuthoritativePhysics(FIXED_DT);
-            accumulator -= FIXED_DT;
-            steps++;
-          }
+        // === OFFLINE MODE: Smooth continuous 60Hz physics accumulator (zero hit-stop stutter!) ===
+        accumulator += rawDt;
+        let steps = 0;
+        while (accumulator >= FIXED_DT && steps < 4) {
+          stepAuthoritativePhysics(FIXED_DT);
+          accumulator -= FIXED_DT;
+          steps++;
         }
       }
       // Note: in 'host' mode, stepAuthoritativePhysics runs at unthrottled 60Hz inside hostWorker!
