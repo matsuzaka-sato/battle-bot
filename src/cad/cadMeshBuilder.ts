@@ -3494,8 +3494,10 @@ export function buildCADRobotMeshes(
   // ================= STEP 3: AUTOMATED BOX3 GROUND & ALIGNMENT VERIFICATION =================
   const wheelMinYs: [number, number, number, number] = [0, 0, 0, 0];
   let maxErr = 0;
-  for (let i = 0; i < 4; i++) {
-    const wb = new THREE.Box3().setFromObject(wheelMeshes[i]);
+  for (let i = 0; i < Math.min(4, wheelMeshes.length); i++) {
+    const wm = wheelMeshes[i];
+    if (!wm) continue;
+    const wb = new THREE.Box3().setFromObject(wm);
     const my = Math.round(wb.min.y * 10000) / 10000;
     wheelMinYs[i] = my;
     if (Math.abs(my) > maxErr) maxErr = Math.abs(my);
@@ -3657,7 +3659,8 @@ export function buildCADRobotMeshes(
   const tmpCenter = new THREE.Vector3();
 
   for (let i = 0; i < explodables.length; i++) {
-    const obj = explodables[i].obj;
+    const obj = explodables[i]?.obj;
+    if (!obj) continue;
     const wheelIndex = wheelMeshes.indexOf(obj as THREE.Group);
     tmpBox.setFromObject(obj);
     tmpBox.getCenter(tmpCenter);
