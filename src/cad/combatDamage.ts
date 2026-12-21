@@ -305,7 +305,7 @@ export interface ImmobilizationInput {
  * Evaluates BattleBots-style Immobilization Count-Out K.O.:
  * - A robot is immobilized when:
  *   1. Internal power/frame core is destroyed (coreHpPct <= 0)
- *   2. Drivetrain lost (>= 3 wheels broken off, leaving <= 1 wheel)
+ *   2. Drivetrain lost (all 4 wheels broken off, leaving 0 wheels)
  *   3. Flipped upside-down / stuck on side (upY < 0.25) and unable to move (< 0.5 m/s)
  * - Staying immobilized for KO_COUNTDOWN_SEC (5.0s) triggers K.O.!
  * - Self-righting back onto wheels before 0.0s immediately cancels the countdown!
@@ -319,9 +319,9 @@ export function evaluateImmobilizationState(input: ImmobilizationInput): Immobil
   if (input.coreHpPct <= 0) {
     reason = 'power-dead';
     reasonLabel = '내부 동력 코어 파손';
-  } else if (intactWheels <= 1) {
+  } else if (intactWheels === 0) {
     reason = 'no-wheels';
-    reasonLabel = `구동 바퀴 상실 (잔존 ${intactWheels}/4)`;
+    reasonLabel = '모든 바퀴 파괴 (0/4)';
   } else if (input.upY < 0.25 && input.linearSpeed < 0.55) {
     reason = 'flipped';
     reasonLabel = '전복 이동 불가';

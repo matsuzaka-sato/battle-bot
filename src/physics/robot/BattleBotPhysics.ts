@@ -62,8 +62,8 @@ export class DifferentialDriveController {
     if (up.y < 0.3) return;
 
     const intactCount = this.wheelsIntact.filter(Boolean).length;
-    // With 3 or 4 wheels broken off, robot physically loses translational drive!
-    if (intactCount <= 1) return;
+    // Only lose drive completely when all wheels are broken off (0 remaining)
+    if (intactCount === 0) return;
 
     const forward = chassis.orientation.rotateVec3(new Vec3(0, 0, -1));
     forward.y = 0;
