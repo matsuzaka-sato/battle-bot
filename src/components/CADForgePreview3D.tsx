@@ -77,6 +77,11 @@ export const CADForgePreview3D: React.FC<CADForgePreview3DProps> = ({
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.mouseButtons = {
+      LEFT: THREE.MOUSE.PAN,
+      MIDDLE: THREE.MOUSE.DOLLY,
+      RIGHT: THREE.MOUSE.ROTATE,
+    };
     controls.target.set(0, 0.55, 0);
 
     scene.add(new THREE.AmbientLight('#ffffff', 0.65));
@@ -302,5 +307,11 @@ export const CADForgePreview3D: React.FC<CADForgePreview3DProps> = ({
     };
   }, [blueprint, forgeStep, clayPreview, showColliderBox]);
 
-  return <div ref={mountRef} className="w-full h-full" />;
+  return (
+    <div
+      ref={mountRef}
+      className="w-full h-full"
+      onContextMenu={(e) => e.preventDefault()}
+    />
+  );
 };

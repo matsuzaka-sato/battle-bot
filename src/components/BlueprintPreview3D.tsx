@@ -56,6 +56,11 @@ export const BlueprintPreview3D: React.FC<BlueprintPreview3DProps> = ({
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.mouseButtons = {
+      LEFT: THREE.MOUSE.PAN,
+      MIDDLE: THREE.MOUSE.DOLLY,
+      RIGHT: THREE.MOUSE.ROTATE,
+    };
     controls.target.set(0, 0.75, 0);
 
     // 3-Point Studio Lighting
@@ -150,5 +155,11 @@ export const BlueprintPreview3D: React.FC<BlueprintPreview3DProps> = ({
     };
   }, [blueprint, showColliderBox]);
 
-  return <div ref={mountRef} className="w-full h-full" />;
+  return (
+    <div
+      ref={mountRef}
+      className="w-full h-full"
+      onContextMenu={(e) => e.preventDefault()}
+    />
+  );
 };
