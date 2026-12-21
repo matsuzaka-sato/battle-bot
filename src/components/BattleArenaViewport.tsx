@@ -512,19 +512,7 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     const sparkMatB = new THREE.MeshBasicMaterial({ color: '#f97316' });
     const sparkMatC = new THREE.MeshBasicMaterial({ color: '#ffffff' });
 
-    // Impact Shockwave Rings + Dynamic Impact Flash PointLight
-    const shockGroup = new THREE.Group();
-    scene.add(shockGroup);
-    const shockGeo = new THREE.RingGeometry(0.18, 0.42, 24);
-    const shockMat = new THREE.MeshBasicMaterial({
-      color: '#fb923c',
-      transparent: true,
-      opacity: 0.78,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    const shockwaves: { mesh: THREE.Mesh; life: number; maxLife: number }[] = [];
+    // Dynamic Impact Flash PointLight
     const impactLight = new THREE.PointLight('#fb923c', 0, 9.5, 2);
     scene.add(impactLight);
     let camFovKick = 0;
@@ -711,13 +699,6 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           impactLight.position.set(ev.point.x, Math.max(0.35, ev.point.y + 0.25), ev.point.z);
           impactLight.intensity = Math.min(12, 3.5 + ev.normalImpulse * 0.14);
 
-          if (shockwaves.length < 8) {
-            const sw = new THREE.Mesh(shockGeo, shockMat);
-            sw.position.set(ev.point.x, Math.max(0.05, ev.point.y), ev.point.z);
-            sw.rotation.x = -Math.PI / 2;
-            shockGroup.add(sw);
-            shockwaves.push({ mesh: sw, life: 0.24, maxLife: 0.24 });
-          }
           if (multiplayerMode === 'offline' && combatEval.reason === 'weapon' && ev.normalImpulse > 48) {
             hitStopTimer = Math.max(hitStopTimer, 0.038);
           }
@@ -1804,18 +1785,6 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         }
       }
 
-      for (let i = shockwaves.length - 1; i >= 0; i--) {
-        const sw = shockwaves[i];
-        sw.life -= rawDt;
-        if (sw.life <= 0) {
-          shockGroup.remove(sw.mesh);
-          shockwaves.splice(i, 1);
-          continue;
-        }
-        const t = 1 - sw.life / sw.maxLife;
-        sw.mesh.scale.setScalar(0.5 + t * 5.2);
-      }
-
       battleBox.update(rawDt, impactFlash);
       impactFlash = Math.max(0, impactFlash - rawDt * 3.2);
       camShake = Math.max(0, camShake - rawDt * 1.1);
@@ -1924,8 +1893,6 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
       sparkMatA.dispose();
       sparkMatB.dispose();
       sparkMatC.dispose();
-      shockGeo.dispose();
-      shockMat.dispose();
       smokeGeo.dispose();
       for (const sm of smokeMats) sm.dispose();
       emberMat.dispose();
