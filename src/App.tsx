@@ -2653,6 +2653,36 @@ export function App() {
                       onChange={(e) => updateBlueprint({ weaponScale: Number(e.target.value) })}
                       className="w-full accent-rose-500"
                     />
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">무기 모터 힘 (토크)</span>
+                      <span className="font-mono text-orange-300">
+                        {(blueprint.weaponMotorScale ?? 1.0).toFixed(2)}×
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={2.5}
+                      step={0.05}
+                      value={blueprint.weaponMotorScale ?? 1.0}
+                      onChange={(e) => updateBlueprint({ weaponMotorScale: Number(e.target.value) })}
+                      className="w-full accent-orange-500"
+                    />
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">구동 모터 힘 (주행·선회)</span>
+                      <span className="font-mono text-emerald-300">
+                        {(blueprint.driveMotorScale ?? 1.0).toFixed(2)}×
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={2.0}
+                      step={0.05}
+                      value={blueprint.driveMotorScale ?? 1.0}
+                      onChange={(e) => updateBlueprint({ driveMotorScale: Number(e.target.value) })}
+                      className="w-full accent-emerald-500"
+                    />
                   </div>
 
                   <button

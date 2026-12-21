@@ -348,6 +348,10 @@ export interface RobotCADBlueprint {
   wheelBaseRatio: number;
   weaponType: CADWeaponType;
   weaponScale: number;
+  /** Optional weapon motor torque/power multiplier (0.5..2.5, default 1.0) */
+  weaponMotorScale?: number;
+  /** Optional drive motor force/turn torque multiplier (0.5..2.0, default 1.0) */
+  driveMotorScale?: number;
   massKg: number;
   armorHp: number;
   /** Detailed 28~38 geometric shapes forming this exact BattleBot blueprint */

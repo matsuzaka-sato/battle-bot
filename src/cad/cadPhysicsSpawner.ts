@@ -1181,6 +1181,13 @@ export function spawnCADBlueprintArena(
 
   // 4. Player 4WD Differential Drive Controller
   const wx = w * 0.5 + ww * 0.5;
+  const wMotor = Math.max(0.4, Math.min(3.0, bp.weaponMotorScale ?? 1.0));
+  const dMotor = Math.max(0.4, Math.min(2.5, bp.driveMotorScale ?? 1.0));
+  if (playerSpinner) {
+    playerSpinner.config.maxTorque = Math.round(playerSpinner.config.maxTorque * wMotor);
+    playerWeaponJoint.maxMotorTorque = Math.round(playerWeaponJoint.maxMotorTorque * wMotor);
+  }
+
   const wz = l * 0.5 * bp.wheelBaseRatio;
   const playerDrive = new DifferentialDriveController({
     chassis: playerChassis,
@@ -1190,11 +1197,11 @@ export function spawnCADBlueprintArena(
       { pos: new Vec3(-wx, -wr,  wz), side: 'left' },
       { pos: new Vec3( wx, -wr,  wz), side: 'right' },
     ],
-    maxDriveForce: 440,
-    maxSpeed: 12.5,
+    maxDriveForce: Math.round(440 * dMotor),
+    maxSpeed: 12.5 * Math.min(1.35, 0.7 + dMotor * 0.3),
     lateralGrip: 4.6,
     groundClearance: 0.55,
-    turnTorque: 340,
+    turnTorque: Math.round(340 * dMotor),
   });
 
   // 5. Enemy AI Champion Bot (Full CAD Rival Blueprint if provided, or classic Crimson Vortex!)
@@ -1744,6 +1751,13 @@ export function spawnCADBlueprintArena(
     }
     world.addJoint(enemyWeaponJoint);
 
+    const ewMotor = Math.max(0.4, Math.min(3.0, enemyBp.weaponMotorScale ?? 1.0));
+    const edMotor = Math.max(0.4, Math.min(2.5, enemyBp.driveMotorScale ?? 1.0));
+    if (enemySpinner) {
+      enemySpinner.config.maxTorque = Math.round(enemySpinner.config.maxTorque * ewMotor);
+      enemyWeaponJoint.maxMotorTorque = Math.round(enemyWeaponJoint.maxMotorTorque * ewMotor);
+    }
+
     const ewx = ew * 0.5 + eww * 0.5;
     const ewz = el * 0.5 * enemyBp.wheelBaseRatio;
     enemyDrive = new DifferentialDriveController({
@@ -1754,11 +1768,11 @@ export function spawnCADBlueprintArena(
         { pos: new Vec3(-ewx, -ewr,  ewz), side: 'left' },
         { pos: new Vec3( ewx, -ewr,  ewz), side: 'right' },
       ],
-      maxDriveForce: 310,
-      maxSpeed: 9.2,
+      maxDriveForce: Math.round(310 * edMotor),
+      maxSpeed: 9.2 * Math.min(1.35, 0.7 + edMotor * 0.3),
       lateralGrip: 4.2,
       groundClearance: 0.55,
-      turnTorque: 240,
+      turnTorque: Math.round(240 * edMotor),
     });
   } else {
     enemyChassis = world.addBody(
@@ -2032,6 +2046,9 @@ export function spawnCADBlueprintArena(
         playerWeaponJoint.maxMotorTorque = 360;
       }
     }
+    if (!playerSpinner && wMotor !== 1.0) {
+      playerWeaponJoint.maxMotorTorque = Math.round(playerWeaponJoint.maxMotorTorque * wMotor);
+    }
 
     // Enemy AI Pursuit OR Online 1v1 PvP Remote Guest Manual Control
     if (enemyChassis.hp > 0 && !enemyDisabled) {
@@ -2107,6 +2124,10 @@ export function spawnCADBlueprintArena(
             enemyWeaponJoint.motorSpeed = 6.5;
             enemyWeaponJoint.maxMotorTorque = 360;
           }
+        }
+        const ewMotorLive = Math.max(0.4, Math.min(3.0, enemyBp?.weaponMotorScale ?? 1.0));
+        if (!enemySpinner && ewMotorLive !== 1.0) {
+          enemyWeaponJoint.maxMotorTorque = Math.round(enemyWeaponJoint.maxMotorTorque * ewMotorLive);
         }
 
         enemyDrive.input.left = Math.max(-1, Math.min(1, enemyManualLeft));
