@@ -121,17 +121,17 @@ export class PhysicsWorld {
         b.integrateVelocities(this.gravity, subDt);
       }
 
-      // 3. Collision Detection (Broad-Phase AABB + Narrow-Phase 3D SAT)
-      const manifolds = this.detectAllCollisions();
+      // 3. Collision Detection (Velocity-Expanded Swept AABB + Narrow-Phase 3D SAT)
+      const manifolds = this.detectAllCollisions(subDt);
       this.lastManifolds = manifolds;
 
-      // 4. Prepare Constraints (Contacts + Joints)
+      // 4. Prepare Constraints (Contacts + Joints with Warm Starting)
       this.solver.prepare(manifolds, subDt, this.settings);
       for (const j of this.joints) {
         if (!j.broken) j.prepare(subDt);
       }
 
-      // 5. Sequential Impulse Velocity Iterations
+      // 5. Sequential Impulse Velocity Iterations (Real Velocities + Static/Dynamic/Twist Friction)
       for (let it = 0; it < this.settings.velocityIterations; it++) {
         for (const j of this.joints) {
           if (!j.broken) j.solveVelocity();
@@ -139,15 +139,18 @@ export class PhysicsWorld {
         this.solver.solveVelocityIteration();
       }
 
-      // 6. Integrate Positions & Quaternions
+      // 5b. Split-Impulse Pseudo-Velocity Penetration Solver (full angular coupling, ZERO artificial bounce!)
+      for (let pit = 0; pit < this.settings.positionIterations; pit++) {
+        this.solver.solvePseudoVelocityIteration();
+      }
+
+      // 6. Integrate Positions & Quaternions (applies v + v_pseudo and discards v_pseudo)
       for (const b of this.bodies) {
         b.integratePosition(subDt);
       }
 
-      // 7. Position Projection for deep overlap recovery
-      for (let pit = 0; pit < this.settings.positionIterations; pit++) {
-        this.solver.solvePositionProjection(this.settings.penetrationSlop);
-      }
+      // 7. Gentle deep-overlap safety net for extreme multi-body pileups (> 4 * slop only)
+      this.solver.solvePositionProjection(this.settings.penetrationSlop);
 
       // 8. Finalize warm cache & collect impact impulses
       const impacts = this.solver.finalizeAndCollectImpacts();
@@ -196,10 +199,10 @@ export class PhysicsWorld {
     };
   }
 
-  private detectAllCollisions(): ContactManifold[] {
+  private detectAllCollisions(subDt: number): ContactManifold[] {
     const manifolds: ContactManifold[] = [];
 
-    // Precompute world transforms and AABBs for all colliders
+    // Precompute world transforms and Velocity-Expanded Swept AABBs for all colliders
     const entries: {
       body: RigidBody;
       collider: import('./core/Shape').ColliderInstance;
@@ -208,15 +211,33 @@ export class PhysicsWorld {
     }[] = [];
 
     for (const body of this.bodies) {
+      const isDynamic = body.type === 'dynamic';
+      const dx = isDynamic ? Math.max(-0.8, Math.min(0.8, body.linearVelocity.x * subDt * 1.15)) : 0;
+      const dy = isDynamic ? Math.max(-0.8, Math.min(0.8, body.linearVelocity.y * subDt * 1.15)) : 0;
+      const dz = isDynamic ? Math.max(-0.8, Math.min(0.8, body.linearVelocity.z * subDt * 1.15)) : 0;
+      const awx = isDynamic ? Math.abs(body.angularVelocity.x) : 0;
+      const awy = isDynamic ? Math.abs(body.angularVelocity.y) : 0;
+      const awz = isDynamic ? Math.abs(body.angularVelocity.z) : 0;
+
       for (const col of body.colliders) {
         const tf = computeColliderWorldTransform(body.position, body.orientation, col);
         const aabb = computeColliderAABB(col, tf);
-        // Speculative broad-phase margin for fast articulated weapons (prevents floor/enemy tunneling!)
-        if (col.tag === 'player-weapon' || col.tag === 'enemy-weapon') {
-          const pad = 0.09;
-          aabb.minX -= pad; aabb.minY -= pad; aabb.minZ -= pad;
-          aabb.maxX += pad; aabb.maxY += pad; aabb.maxZ += pad;
+        if (isDynamic) {
+          if (dx < 0) aabb.minX += dx; else aabb.maxX += dx;
+          if (dy < 0) aabb.minY += dy; else aabb.maxY += dy;
+          if (dz < 0) aabb.minZ += dz; else aabb.maxZ += dz;
         }
+        // Axis-exact 3D rotational swept padding: |omega x r| per axis (horizontal spinners expand X/Z, not into floor Y!)
+        const extX = (aabb.maxX - aabb.minX) * 0.5;
+        const extY = (aabb.maxY - aabb.minY) * 0.5;
+        const extZ = (aabb.maxZ - aabb.minZ) * 0.5;
+        const weaponPad = col.tag === 'player-weapon' || col.tag === 'enemy-weapon' ? 0.09 : 0;
+        const padX = Math.max(weaponPad, isDynamic ? Math.min(0.35, (awy * extZ + awz * extY) * subDt * 0.65) : 0);
+        const padY = Math.max(weaponPad, isDynamic ? Math.min(0.35, (awz * extX + awx * extZ) * subDt * 0.65) : 0);
+        const padZ = Math.max(weaponPad, isDynamic ? Math.min(0.35, (awx * extY + awy * extX) * subDt * 0.65) : 0);
+        if (padX > 0.004) { aabb.minX -= padX; aabb.maxX += padX; }
+        if (padY > 0.004) { aabb.minY -= padY; aabb.maxY += padY; }
+        if (padZ > 0.004) { aabb.minZ -= padZ; aabb.maxZ += padZ; }
         entries.push({ body, collider: col, tf, aabb });
       }
     }
@@ -257,14 +278,15 @@ export class PhysicsWorld {
         // Broad-phase AABB overlap
         if (!aabbOverlap(eA.aabb, eB.aabb)) continue;
 
-        // Narrow-phase 3D SAT collision
+        // Narrow-phase 3D SAT collision (with dynamic velocity-scaled speculative margin)
         const manifold = detectCollision(
           eA.body,
           eA.collider,
           eA.tf,
           eB.body,
           eB.collider,
-          eB.tf
+          eB.tf,
+          subDt
         );
         if (manifold && manifold.points.length > 0) {
           manifolds.push(manifold);

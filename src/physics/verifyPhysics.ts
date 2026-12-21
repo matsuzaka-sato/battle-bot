@@ -12,8 +12,9 @@ import { Vec3 } from './math/Vec3';
 import { Quat } from './math/Quat';
 import { createBoxShape, createSphereShape } from './core/Shape';
 import { RigidBody } from './core/RigidBody';
-import { FixedJoint } from './solver/Joints';
+import { FixedJoint, RevoluteJoint } from './solver/Joints';
 import { PhysicsWorld } from './World';
+import { DifferentialDriveController } from './robot/BattleBotPhysics';
 import { buildScenario } from './scenarios';
 import { spawnCADBlueprintArena } from '../cad/cadPhysicsSpawner';
 import { RobotCADBlueprint } from '../cad/types';
@@ -710,18 +711,31 @@ console.log('=== BattleBot 3D Physics Engine Automated Verification ===\n');
     `Self-righting cleanly cancels immobilization countdown (timer=${selfRighted.timerSec}s)`
   );
 
-  // 3. Losing >= 3 wheels (<= 1 wheel left) for KO_COUNTDOWN_SEC triggers K.O.!
-  const noWheelsKO = evaluateImmobilizationState({
+  // 3. 1 wheel intact remains mobile; losing ALL 4 wheels (0 wheels left) for KO_COUNTDOWN_SEC triggers K.O.!
+  const oneWheelAlive = evaluateImmobilizationState({
     upY: 0.99,
     linearSpeed: 0.0,
     wheelsIntact: [true, false, false, false],
+    coreHpPct: 80,
+    prevTimerSec: 0,
+    dt: 0.2,
+  });
+  assert(
+    !oneWheelAlive.immobilized && !oneWheelAlive.isKO,
+    `Robot with 1 wheel remaining stays mobile (NOT K.O.)`
+  );
+
+  const noWheelsKO = evaluateImmobilizationState({
+    upY: 0.99,
+    linearSpeed: 0.0,
+    wheelsIntact: [false, false, false, false],
     coreHpPct: 80,
     prevTimerSec: KO_COUNTDOWN_SEC - 0.1,
     dt: 0.2,
   });
   assert(
     noWheelsKO.isKO && noWheelsKO.reason === 'no-wheels',
-    `Drivetrain destroyed (<=1 wheel) triggers Immobilization K.O. (${noWheelsKO.reasonLabel})`
+    `Drivetrain destroyed (0 wheels left) triggers Immobilization K.O. (${noWheelsKO.reasonLabel})`
   );
 
   // Verify balanced 10x weapon durability (~850~1,200 HP: tough yet breakable under heavy damage!)
@@ -2116,4 +2130,370 @@ console.log('=== BattleBot 3D Physics Engine Automated Verification ===\n');
   }
 }
 
-console.log('\nALL 19 CORE 3D PHYSICS, LARGE VISION AI CAD, WEAPON SAFETY & ONLINE 1v1 PvP TESTS PASSED!');
+// Test 20: Next-Gen Realistic Physics Verification (Split-Impulse, Static/Dynamic & Twist Friction, Warm-Start Joint, Anti-Tunneling, Tire Dynamics)
+{
+  console.log('\nTest 20: Next-Gen Realism Upgrades (Split-Impulse, Coulomb/Twist Friction, Warm-Start Joint, Anti-Tunneling, Tire Model)');
+
+  // 20a. Split-Impulse Zero-Bounce Deep Overlap Recovery
+  {
+    const w = new PhysicsWorld();
+    w.addBody(
+      new RigidBody({
+        id: 'si-floor',
+        type: 'static',
+        position: new Vec3(0, -0.5, 0),
+        colliders: [
+          {
+            id: 'f',
+            shape: createBoxShape(10, 0.5, 10),
+            localPosition: Vec3.zero(),
+            localOrientation: Quat.identity(),
+            mass: 0,
+            friction: 0.6,
+            restitution: 0.0,
+          },
+        ],
+      })
+    );
+    // Spawn heavy 25kg steel crate intentionally penetrating floor by 12cm (y=0.38m, halfH=0.5m)
+    const crate = w.addBody(
+      new RigidBody({
+        id: 'si-crate',
+        position: new Vec3(0, 0.38, 0),
+        linearDamping: 0.02,
+        colliders: [
+          {
+            id: 'b',
+            shape: createBoxShape(0.5, 0.5, 0.5),
+            localPosition: Vec3.zero(),
+            localOrientation: Quat.identity(),
+            mass: 25,
+            friction: 0.6,
+            restitution: 0.0,
+          },
+        ],
+      })
+    );
+    let peakVy = -Infinity;
+    let peakY = -Infinity;
+    for (let i = 0; i < 45; i++) {
+      w.step(1 / 60);
+      if (crate.linearVelocity.y > peakVy) peakVy = crate.linearVelocity.y;
+      if (crate.position.y > peakY) peakY = crate.position.y;
+    }
+    assert(
+      Math.abs(crate.position.y - 0.5) < 0.02 && peakVy < 0.25 && peakY < 0.525,
+      `Split-Impulse resolved 12cm overlap with ZERO artificial bounce (finalY=${crate.position.y.toFixed(4)}m, peakY=${peakY.toFixed(4)}m, peakVy=${peakVy.toFixed(3)}m/s)`
+    );
+  }
+
+  // 20b. Static vs Dynamic Coulomb Friction (Gentle Ramp Hold vs Steep Ramp Slide) + Torsional Twist Friction
+  {
+    const runRamp = (deg: number) => {
+      const w = new PhysicsWorld();
+      const rad = (deg * Math.PI) / 180;
+      const rampOri = Quat.fromAxisAngle(Vec3.unitX(), rad);
+      w.addBody(
+        new RigidBody({
+          id: 'ramp',
+          type: 'static',
+          position: new Vec3(0, 0, 0),
+          orientation: rampOri,
+          colliders: [
+            {
+              id: 'r',
+              shape: createBoxShape(4, 0.25, 8),
+              localPosition: Vec3.zero(),
+              localOrientation: Quat.identity(),
+              mass: 0,
+              friction: 0.55,
+              restitution: 0.0,
+            },
+          ],
+        })
+      );
+      const upNormal = rampOri.rotateVec3(Vec3.unitY());
+      const startPos = upNormal.scale(0.55);
+      const blk = w.addBody(
+        new RigidBody({
+          id: 'blk',
+          position: startPos,
+          orientation: rampOri,
+          linearDamping: 0,
+          angularDamping: 0,
+          colliders: [
+            {
+              id: 'b',
+              shape: createBoxShape(0.45, 0.3, 0.45),
+              localPosition: Vec3.zero(),
+              localOrientation: Quat.identity(),
+              mass: 10,
+              friction: 0.55,
+              restitution: 0.0,
+            },
+          ],
+        })
+      );
+      for (let i = 0; i < 90; i++) w.step(1 / 60);
+      return blk.position.distanceTo(startPos);
+    };
+
+    const gentleMove = runRamp(20); // tan(20°)=0.364 < mu_static(0.55*1.25=0.688) -> HOLDS!
+    const steepMove = runRamp(40);  // tan(40°)=0.839 > mu_static(0.688) -> BREAKS FREE & SLIDES!
+    assert(
+      gentleMove < 0.08 && steepMove > 1.2,
+      `Static/Dynamic Coulomb friction verified (20° hold drift=${gentleMove.toFixed(4)}m vs 40° slide=${steepMove.toFixed(2)}m)`
+    );
+
+    // Contact-patch torsional twist friction slows flat spinning steel crate (with ZERO air/angular damping!)
+    const wTwist = new PhysicsWorld();
+    wTwist.addBody(
+      new RigidBody({
+        id: 't-floor',
+        type: 'static',
+        position: new Vec3(0, -0.5, 0),
+        colliders: [
+          {
+            id: 'f',
+            shape: createBoxShape(10, 0.5, 10),
+            localPosition: Vec3.zero(),
+            localOrientation: Quat.identity(),
+            mass: 0,
+            friction: 0.7,
+            restitution: 0.0,
+          },
+        ],
+      })
+    );
+    const spinnerCrate = wTwist.addBody(
+      new RigidBody({
+        id: 't-crate',
+        position: new Vec3(0, 0.3, 0),
+        angularVelocity: new Vec3(0, 8.0, 0),
+        linearDamping: 0,
+        angularDamping: 0,
+        colliders: [
+          {
+            id: 'c',
+            shape: createBoxShape(0.6, 0.3, 0.6),
+            localPosition: Vec3.zero(),
+            localOrientation: Quat.identity(),
+            mass: 12,
+            friction: 0.7,
+            restitution: 0.0,
+          },
+        ],
+      })
+    );
+    for (let i = 0; i < 60; i++) wTwist.step(1 / 60);
+    const finalSpin = Math.abs(spinnerCrate.angularVelocity.y);
+    assert(
+      finalSpin < 5.0,
+      `Contact-patch torsional friction decelerated flat-spinning steel crate (omegaY 8.0 -> ${finalSpin.toFixed(2)} rad/s in 1.0s)`
+    );
+  }
+
+  // 20c. Warm-Started RevoluteJoint Anchor Rigidity & Crisp Hard-Stop Damping
+  {
+    const w = new PhysicsWorld();
+    const anchor = w.addBody(
+      new RigidBody({
+        id: 'j-anchor',
+        type: 'static',
+        position: new Vec3(0, 2.0, 0),
+        colliders: [
+          {
+            id: 'a',
+            shape: createBoxShape(0.2, 0.2, 0.2),
+            localPosition: Vec3.zero(),
+            localOrientation: Quat.identity(),
+            mass: 0,
+            friction: 0.5,
+            restitution: 0.1,
+          },
+        ],
+      })
+    );
+    const lever = w.addBody(
+      new RigidBody({
+        id: 'j-lever',
+        position: new Vec3(0, 2.0, 0),
+        colliders: [
+          {
+            id: 'l',
+            shape: createBoxShape(0.15, 0.12, 0.65),
+            localPosition: new Vec3(0, 0, -0.65),
+            localOrientation: Quat.identity(),
+            mass: 10,
+            friction: 0.3,
+            restitution: 0.1,
+          },
+        ],
+      })
+    );
+    const rj = new RevoluteJoint({
+      id: 'warm-hinge',
+      bodyA: anchor,
+      bodyB: lever,
+      localAnchorA: Vec3.zero(),
+      localAnchorB: Vec3.zero(),
+      localAxisA: Vec3.unitX(),
+      localAxisB: Vec3.unitX(),
+      enableMotor: true,
+      motorSpeed: 22,
+      maxMotorTorque: 950,
+      enableLimit: true,
+      lowerAngle: 0.0,
+      upperAngle: 1.0,
+    });
+    w.addJoint(rj);
+
+    let maxAnchorDrift = 0;
+    for (let i = 0; i < 45; i++) {
+      w.step(1 / 60);
+      const drift = anchor.position.distanceTo(lever.position);
+      if (drift > maxAnchorDrift) maxAnchorDrift = drift;
+    }
+    assert(
+      maxAnchorDrift < 0.015 &&
+        Math.abs(rj.currentAngle - 1.0) < 0.05 &&
+        Math.abs(lever.angularVelocity.x) < 0.6,
+      `Warm-started RevoluteJoint held razor-tight anchor & crisp hard-stop (maxDrift=${maxAnchorDrift.toFixed(4)}m, angle=${rj.currentAngle.toFixed(3)} rad, stopOmega=${lever.angularVelocity.x.toFixed(3)} rad/s)`
+    );
+  }
+
+  // 20d. Velocity-Expanded Swept AABB + Dynamic Speculative Anti-Tunneling (High-Speed Thin Plate Impact)
+  {
+    const w = new PhysicsWorld();
+    w.gravity = Vec3.zero();
+    w.addBody(
+      new RigidBody({
+        id: 'thin-plate',
+        type: 'static',
+        position: new Vec3(0, 1.0, 0),
+        colliders: [
+          {
+            id: 'p',
+            shape: createBoxShape(3.0, 3.0, 0.04), // only 8cm thick!
+            localPosition: Vec3.zero(),
+            localOrientation: Quat.identity(),
+            mass: 0,
+            friction: 0.5,
+            restitution: 0.25,
+          },
+        ],
+      })
+    );
+    const slug = w.addBody(
+      new RigidBody({
+        id: 'fast-slug',
+        position: new Vec3(0, 1.0, 1.5),
+        linearVelocity: new Vec3(0.8, 0, -28.0), // 28 m/s (0.23m per substep — 3x thicker than the plate!)
+        linearDamping: 0,
+        colliders: [
+          {
+            id: 's',
+            shape: createBoxShape(0.12, 0.12, 0.12),
+            localPosition: Vec3.zero(),
+            localOrientation: Quat.identity(),
+            mass: 4.0,
+            friction: 0.5,
+            restitution: 0.25,
+          },
+        ],
+      })
+    );
+    let maxNormalImp = 0;
+    let totalNormalImp = 0;
+    let sawTangentialField = false;
+    w.onImpacts((evs) => {
+      for (const ev of evs) {
+        if (ev.normalImpulse > maxNormalImp) maxNormalImp = ev.normalImpulse;
+        totalNormalImp += ev.normalImpulse;
+        if (typeof ev.tangentialImpulse === 'number') sawTangentialField = true;
+      }
+    });
+    let minSlugZ = Infinity;
+    for (let i = 0; i < 20; i++) {
+      w.step(1 / 60);
+      if (slug.position.z < minSlugZ) minSlugZ = slug.position.z;
+    }
+    assert(
+      minSlugZ > 0.08 && totalNormalImp > 50 && maxNormalImp > 40 && sawTangentialField,
+      `High-speed 28m/s projectile blocked by 8cm thin armor plate with ZERO tunneling (minZ=${minSlugZ.toFixed(3)}m, peakJn=${maxNormalImp.toFixed(1)} N*s, totalJn=${totalNormalImp.toFixed(1)} N*s)`
+    );
+  }
+
+  // 20e. Tire Load Transfer & Asymmetric Damaged-Wheel Drift
+  {
+    const runDrive = (wheelsIntact: [boolean, boolean, boolean, boolean]) => {
+      const w = new PhysicsWorld();
+      w.addBody(
+        new RigidBody({
+          id: 'd-floor',
+          type: 'static',
+          position: new Vec3(0, -0.5, 0),
+          colliders: [
+            {
+              id: 'f',
+              shape: createBoxShape(20, 0.5, 20),
+              localPosition: Vec3.zero(),
+              localOrientation: Quat.identity(),
+              mass: 0,
+              friction: 0.6,
+              restitution: 0.0,
+            },
+          ],
+        })
+      );
+      const bot = w.addBody(
+        new RigidBody({
+          id: 'd-bot',
+          position: new Vec3(0, 0.4, 4.0),
+          colliders: [
+            {
+              id: 'h',
+              shape: createBoxShape(0.8, 0.4, 1.0),
+              localPosition: Vec3.zero(),
+              localOrientation: Quat.identity(),
+              mass: 30,
+              friction: 0.08,
+              restitution: 0.05,
+            },
+          ],
+        })
+      );
+      const ctrl = new DifferentialDriveController({
+        chassis: bot,
+        wheelOffsets: [
+          { pos: new Vec3(-0.9, -0.4, -0.7), side: 'left' },
+          { pos: new Vec3(0.9, -0.4, -0.7), side: 'right' },
+          { pos: new Vec3(-0.9, -0.4, 0.7), side: 'left' },
+          { pos: new Vec3(0.9, -0.4, 0.7), side: 'right' },
+        ],
+        maxDriveForce: 320,
+        maxSpeed: 10,
+        lateralGrip: 4.2,
+        groundClearance: 0.35,
+        turnTorque: 260,
+      });
+      ctrl.wheelsIntact = [...wheelsIntact] as [boolean, boolean, boolean, boolean];
+      w.addPreStepHook((dt) => ctrl.update(dt));
+      for (let i = 0; i < 45; i++) {
+        ctrl.input.left = 1;
+        ctrl.input.right = 1;
+        w.step(1 / 60);
+      }
+      return { x: bot.position.x, zMoved: 4.0 - bot.position.z, yawRate: bot.angularVelocity.y };
+    };
+
+    const intact = runDrive([true, true, true, true]);
+    const leftCrippled = runDrive([false, true, false, true]);
+    assert(
+      Math.abs(intact.x) < 0.05 && intact.zMoved > 2.0 && leftCrippled.x < -0.2 && leftCrippled.yawRate > 0.3,
+      `Tire model drives dead-straight when intact (x=${intact.x.toFixed(3)}m, dist=${intact.zMoved.toFixed(2)}m) & veers naturally left when left wheels lost (x=${leftCrippled.x.toFixed(2)}m, yaw=${leftCrippled.yawRate.toFixed(2)} rad/s)`
+    );
+  }
+}
+
+console.log('\nALL 20 CORE & NEXT-GEN 3D PHYSICS, LARGE VISION AI CAD, WEAPON SAFETY & ONLINE 1v1 PvP TESTS PASSED!');

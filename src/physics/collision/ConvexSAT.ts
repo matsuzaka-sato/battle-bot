@@ -248,7 +248,8 @@ function collidePolyPoly(
   tfA: WorldTransform,
   bodyB: RigidBody,
   colB: ColliderInstance,
-  tfB: WorldTransform
+  tfB: WorldTransform,
+  speculativeDt = 0
 ): ContactManifold | null {
   const polyA = buildWorldPoly(colA.shape as ConvexPolyhedronShape, tfA);
   const polyB = buildWorldPoly(colB.shape as ConvexPolyhedronShape, tfB);
@@ -261,13 +262,25 @@ function collidePolyPoly(
   let bestEdgeDirB = Vec3.unitY();
 
   const centerDelta = polyB.center.sub(polyA.center);
-  // Speculative contact margin for fast-moving articulated weapons (prevents floor & enemy tunneling)
+  // Speculative contact margin:
+  // 1) Articulated combat weapons always get 0.08m speculative margin
+  // 2) Any fast-closing dynamic pair (> 5 m/s) gets velocity-proportional speculative margin (anti-tunneling CCD!)
   const isWeaponPair =
     colA.tag === 'player-weapon' ||
     colB.tag === 'player-weapon' ||
     colA.tag === 'enemy-weapon' ||
     colB.tag === 'enemy-weapon';
-  const specMargin = isWeaponPair ? 0.08 : 0;
+  let dynSpec = 0;
+  if (speculativeDt > 0) {
+    const rvx = bodyB.linearVelocity.x - bodyA.linearVelocity.x;
+    const rvy = bodyB.linearVelocity.y - bodyA.linearVelocity.y;
+    const rvz = bodyB.linearVelocity.z - bodyA.linearVelocity.z;
+    const relSpeed = Math.hypot(rvx, rvy, rvz);
+    if (relSpeed > 5.0) {
+      dynSpec = Math.min(0.35, relSpeed * speculativeDt * 1.15);
+    }
+  }
+  const specMargin = Math.max(isWeaponPair ? 0.08 : 0, dynSpec);
 
   // 1. Test Face Normals of A
   for (let i = 0; i < polyA.worldFaceNormals.length; i++) {
@@ -489,10 +502,25 @@ function collideSpherePoly(
   bodyPoly: RigidBody,
   colPoly: ColliderInstance,
   tfPoly: WorldTransform,
-  flipNormal: boolean
+  flipNormal: boolean,
+  speculativeDt = 0
 ): ContactManifold | null {
   const sphere = colSphere.shape as SphereShape;
   const poly = colPoly.shape as ConvexPolyhedronShape;
+
+  // Dynamic velocity-scaled speculative margin for fast spheres (prevents floor/wall tunneling)
+  let specMargin = 0;
+  if (speculativeDt > 0) {
+    const relSpeed = Math.hypot(
+      bodySphere.linearVelocity.x - bodyPoly.linearVelocity.x,
+      bodySphere.linearVelocity.y - bodyPoly.linearVelocity.y,
+      bodySphere.linearVelocity.z - bodyPoly.linearVelocity.z
+    );
+    if (relSpeed > 5.0) {
+      specMargin = Math.min(0.25, relSpeed * speculativeDt * 1.1);
+    }
+  }
+  const effectiveRadius = sphere.radius + specMargin;
 
   // Transform sphere center into poly local space
   const localCenter = tfPoly.orientation.unrotateVec3(
@@ -507,7 +535,7 @@ function collideSpherePoly(
     const face = poly.faces[i];
     const v0 = poly.vertices[face.indices[0]];
     const dist = localCenter.sub(v0).dot(face.normal);
-    if (dist > sphere.radius) return null; // separated!
+    if (dist > effectiveRadius) return null; // separated!
     if (dist > maxDist) {
       maxDist = dist;
       bestFaceIdx = i;
@@ -531,7 +559,7 @@ function collideSpherePoly(
 
   const diffLocal = localCenter.sub(closestLocal);
   const distSq = diffLocal.lengthSq();
-  if (distSq > sphere.radius * sphere.radius) return null;
+  if (distSq > effectiveRadius * effectiveRadius) return null;
 
   const dist = Math.sqrt(distSq);
   let normalLocal: Vec3;
@@ -580,19 +608,20 @@ export function detectCollision(
   tfA: WorldTransform,
   bodyB: RigidBody,
   colB: ColliderInstance,
-  tfB: WorldTransform
+  tfB: WorldTransform,
+  speculativeDt = 0
 ): ContactManifold | null {
   if (colA.shape.kind === 'polyhedron' && colB.shape.kind === 'polyhedron') {
-    return collidePolyPoly(bodyA, colA, tfA, bodyB, colB, tfB);
+    return collidePolyPoly(bodyA, colA, tfA, bodyB, colB, tfB, speculativeDt);
   }
   if (colA.shape.kind === 'sphere' && colB.shape.kind === 'sphere') {
     return collideSphereSphere(bodyA, colA, tfA, bodyB, colB, tfB);
   }
   if (colA.shape.kind === 'sphere' && colB.shape.kind === 'polyhedron') {
-    return collideSpherePoly(bodyA, colA, tfA, bodyB, colB, tfB, false);
+    return collideSpherePoly(bodyA, colA, tfA, bodyB, colB, tfB, false, speculativeDt);
   }
   if (colA.shape.kind === 'polyhedron' && colB.shape.kind === 'sphere') {
-    return collideSpherePoly(bodyB, colB, tfB, bodyA, colA, tfA, true);
+    return collideSpherePoly(bodyB, colB, tfB, bodyA, colA, tfA, true, speculativeDt);
   }
   return null;
 }

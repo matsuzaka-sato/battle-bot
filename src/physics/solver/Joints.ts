@@ -81,12 +81,16 @@ export class RevoluteJoint implements PhysicsJoint {
   private maxMotorImpulse = 0;
   private accumulatedMotorImpulse = 0;
   private accumulatedPointImpulse = Vec3.zero();
+  /** World-space accumulated 2-DOF axis alignment angular impulse (for warm starting) */
+  private accumulatedAlignImpulse = Vec3.zero();
+  public warmStartFactor = 0.85;
 
   // Reference perpendicular axis for measuring hinge angle
   private refPerpLocalA: Vec3;
   private refPerpLocalB: Vec3;
   public currentAngle = 0;
   private limitState: 'none' | 'lower' | 'upper' = 'none';
+  private prevLimitState: 'none' | 'lower' | 'upper' = 'none';
   private limitBias = 0;
   private accumulatedLimitImpulse = 0;
 
@@ -114,10 +118,6 @@ export class RevoluteJoint implements PhysicsJoint {
 
   prepare(dt: number): void {
     if (this.broken) return;
-
-    this.accumulatedMotorImpulse = 0;
-    this.accumulatedLimitImpulse = 0;
-    this.accumulatedPointImpulse.set(0, 0, 0);
 
     // 1. 3D Point-to-Point Constraint Setup
     this.rA = this.bodyA.orientation.rotateVec3(this.localAnchorA);
@@ -175,14 +175,73 @@ export class RevoluteJoint implements PhysicsJoint {
     this.limitState = 'none';
     this.limitBias = 0;
     if (this.enableLimit) {
+      // Small angular slop (0.004 rad ~ 0.23 deg) absorbs mechanical hard stops cleanly without rebound!
+      const limitSlop = 0.004;
       if (this.currentAngle <= this.lowerAngle) {
         this.limitState = 'lower';
-        this.limitBias = (0.2 / dt) * (this.currentAngle - this.lowerAngle);
+        const pen = Math.min(0, this.currentAngle - this.lowerAngle + limitSlop);
+        this.limitBias = (0.18 / dt) * pen;
       } else if (this.currentAngle >= this.upperAngle) {
         this.limitState = 'upper';
-        this.limitBias = (0.2 / dt) * (this.currentAngle - this.upperAngle);
+        const pen = Math.max(0, this.currentAngle - this.upperAngle - limitSlop);
+        this.limitBias = (0.18 / dt) * pen;
       }
     }
+
+    // 4. Joint Warm Starting (dramatically increases hinge stiffness under extreme weapon/impact torque!)
+    // Guard against abrupt state teleports / PvP reconciliation snaps by clearing stale impulses if error is huge.
+    const isTeleport = posError.lengthSq() > 0.09 || axisErr.lengthSq() > 0.25;
+    const ws = isTeleport ? 0 : this.warmStartFactor;
+    if (ws > 0) {
+      this.accumulatedPointImpulse.scaleMut(ws);
+      this.bodyA.applyImpulse(this.accumulatedPointImpulse.negate(), this.rA);
+      this.bodyB.applyImpulse(this.accumulatedPointImpulse, this.rB);
+
+      // Keep warm alignment impulse strictly perpendicular to the live hinge axis
+      const alongAxis = this.accumulatedAlignImpulse.dot(this.axisAWorld);
+      this.accumulatedAlignImpulse.addScaledMut(this.axisAWorld, -alongAxis);
+      this.accumulatedAlignImpulse.scaleMut(ws);
+      if (this.accumulatedAlignImpulse.lengthSq() > 1e-12) {
+        this.bodyA.applyAngularImpulse(this.accumulatedAlignImpulse.negate());
+        this.bodyB.applyAngularImpulse(this.accumulatedAlignImpulse);
+      }
+
+      if (this.enableMotor && this.motorEffMass > 0) {
+        this.accumulatedMotorImpulse = Math.max(
+          -this.maxMotorImpulse,
+          Math.min(this.maxMotorImpulse, this.accumulatedMotorImpulse * ws)
+        );
+        if (Math.abs(this.accumulatedMotorImpulse) > 1e-10) {
+          const mJ = this.axisAWorld.scale(this.accumulatedMotorImpulse);
+          this.bodyA.applyAngularImpulse(mJ.negate());
+          this.bodyB.applyAngularImpulse(mJ);
+        }
+      } else {
+        this.accumulatedMotorImpulse = 0;
+      }
+
+      if (this.limitState !== 'none' && this.limitState === this.prevLimitState && this.motorEffMass > 0) {
+        this.accumulatedLimitImpulse *= ws;
+        if (this.limitState === 'lower') {
+          this.accumulatedLimitImpulse = Math.max(0, this.accumulatedLimitImpulse);
+        } else {
+          this.accumulatedLimitImpulse = Math.min(0, this.accumulatedLimitImpulse);
+        }
+        if (Math.abs(this.accumulatedLimitImpulse) > 1e-10) {
+          const lJ = this.axisAWorld.scale(this.accumulatedLimitImpulse);
+          this.bodyA.applyAngularImpulse(lJ.negate());
+          this.bodyB.applyAngularImpulse(lJ);
+        }
+      } else {
+        this.accumulatedLimitImpulse = 0;
+      }
+    } else {
+      this.accumulatedPointImpulse.set(0, 0, 0);
+      this.accumulatedAlignImpulse.set(0, 0, 0);
+      this.accumulatedMotorImpulse = 0;
+      this.accumulatedLimitImpulse = 0;
+    }
+    this.prevLimitState = this.limitState;
   }
 
   solveVelocity(): void {
@@ -237,6 +296,7 @@ export class RevoluteJoint implements PhysicsJoint {
       const angJ = this.perp1.scale(j1).addScaled(this.perp2, j2);
       this.bodyA.applyAngularImpulse(angJ.negate());
       this.bodyB.applyAngularImpulse(angJ);
+      this.accumulatedAlignImpulse.addMut(angJ);
     }
 
     // 4. Solve 3-DOF Point Anchor Constraint
@@ -254,6 +314,10 @@ export class RevoluteJoint implements PhysicsJoint {
 
       if (this.lastImpulseMag > this.breakImpulse) {
         this.broken = true;
+        this.accumulatedPointImpulse.set(0, 0, 0);
+        this.accumulatedAlignImpulse.set(0, 0, 0);
+        this.accumulatedMotorImpulse = 0;
+        this.accumulatedLimitImpulse = 0;
       }
     }
   }
@@ -269,7 +333,7 @@ export interface FixedJointOptions {
 }
 
 /**
- * 3D Fixed Joint (6 DOF lock) with Breakable Impulse Threshold!
+ * 3D Fixed Joint (6 DOF lock) with Warm Starting & Breakable Impulse Threshold!
  * Ideal for detachable armor plates, side skirts, or bolted wedges that shear off on heavy spinner hits!
  */
 export class FixedJoint implements PhysicsJoint {
@@ -281,6 +345,7 @@ export class FixedJoint implements PhysicsJoint {
   public breakImpulse: number;
   public broken = false;
   public lastImpulseMag = 0;
+  public warmStartFactor = 0.85;
 
   private initialRelQuat: import('../math/Quat').Quat;
   private rA = Vec3.zero();
@@ -290,6 +355,7 @@ export class FixedJoint implements PhysicsJoint {
   private invKAng = Mat3.zero();
   private angBias = Vec3.zero();
   private accumulatedImpulse = Vec3.zero();
+  private accumulatedAngImpulse = Vec3.zero();
 
   constructor(opts: FixedJointOptions) {
     this.id = opts.id;
@@ -306,7 +372,6 @@ export class FixedJoint implements PhysicsJoint {
 
   prepare(dt: number): void {
     if (this.broken) return;
-    this.accumulatedImpulse.set(0, 0, 0);
 
     this.rA = this.bodyA.orientation.rotateVec3(this.localAnchorA);
     this.rB = this.bodyB.orientation.rotateVec3(this.localAnchorB);
@@ -332,6 +397,21 @@ export class FixedJoint implements PhysicsJoint {
 
     const KAng = this.bodyA.invWorldInertia.add(this.bodyB.invWorldInertia);
     this.invKAng = KAng.invert();
+
+    // Warm Starting for rock-solid bolted armor without gravitational sag (cleared on teleport snaps)
+    const isTeleport = pB.sub(pA).lengthSq() > 0.09 || rotErr.lengthSq() > 0.25;
+    const ws = isTeleport ? 0 : this.warmStartFactor;
+    if (ws > 0) {
+      this.accumulatedImpulse.scaleMut(ws);
+      this.accumulatedAngImpulse.scaleMut(ws);
+      this.bodyA.applyImpulse(this.accumulatedImpulse.negate(), this.rA);
+      this.bodyB.applyImpulse(this.accumulatedImpulse, this.rB);
+      this.bodyA.applyAngularImpulse(this.accumulatedAngImpulse.negate());
+      this.bodyB.applyAngularImpulse(this.accumulatedAngImpulse);
+    } else {
+      this.accumulatedImpulse.set(0, 0, 0);
+      this.accumulatedAngImpulse.set(0, 0, 0);
+    }
   }
 
   solveVelocity(): void {
@@ -342,6 +422,7 @@ export class FixedJoint implements PhysicsJoint {
     const angJ = this.invKAng.mulVec3(relW.negate());
     this.bodyA.applyAngularImpulse(angJ.negate());
     this.bodyB.applyAngularImpulse(angJ);
+    this.accumulatedAngImpulse.addMut(angJ);
 
     // 3-DOF linear lock
     const vA = this.bodyA.getVelocityAtOffset(this.rA);
@@ -356,6 +437,8 @@ export class FixedJoint implements PhysicsJoint {
 
     if (this.lastImpulseMag > this.breakImpulse) {
       this.broken = true;
+      this.accumulatedImpulse.set(0, 0, 0);
+      this.accumulatedAngImpulse.set(0, 0, 0);
     }
   }
 }

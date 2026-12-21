@@ -13,6 +13,9 @@ interface PreparedPoint {
   tangentMass1: number;
   tangentMass2: number;
   velocityBias: number;
+  /** Split-Impulse penetration recovery speed (applied ONLY to pseudo-velocities -> zero artificial bounce!) */
+  positionBias: number;
+  pseudoNormalImpulse: number;
   initialApproachSpeed: number;
 }
 
@@ -21,12 +24,18 @@ interface PreparedManifold {
   t1: Vec3;
   t2: Vec3;
   points: PreparedPoint[];
+  /** Effective contact-patch radius for torsional (twist) friction around the normal */
+  patchRadius: number;
+  twistMass: number;
+  accumulatedTwistImpulse: number;
 }
 
 export interface SolverSettings {
   velocityIterations: number;
   positionIterations: number;
   baumgarteBeta: number;
+  /** Split-Impulse penetration recovery factor (default 0.24) */
+  splitImpulseBeta?: number;
   penetrationSlop: number;
   restitutionThreshold: number;
   warmStartFactor: number;
@@ -36,6 +45,7 @@ export const DEFAULT_SOLVER_SETTINGS: SolverSettings = {
   velocityIterations: 12,
   positionIterations: 4,
   baumgarteBeta: 0.08,
+  splitImpulseBeta: 0.24,
   penetrationSlop: 0.008,
   restitutionThreshold: 1.85,
   warmStartFactor: 0.85,
@@ -43,7 +53,8 @@ export const DEFAULT_SOLVER_SETTINGS: SolverSettings = {
 
 /**
  * Sequential Impulse (Projected Gauss-Seidel) 3D Contact Solver
- * with 2-axis Coulomb Friction Cone, Warm Starting, and Baumgarte Stabilization.
+ * with Split-Impulse Stabilization (zero artificial bounce), Static/Dynamic Coulomb Friction,
+ * Contact-Patch Torsional Friction, Speculative Contacts, and Warm Starting.
  */
 export class ContactSolver {
   private prepared: PreparedManifold[] = [];
@@ -114,25 +125,31 @@ export class ContactSolver {
         const vn = relVel.dot(normal);
 
         // Speculative contact (cp.penetration < 0 = separating gap):
-        // Enforce v_n >= -gap/dt so fast weapon stops cleanly AT surface with ZERO tunneling!
+        // Enforce v_n >= -gap/dt so fast bodies/weapons stop cleanly AT surface with ZERO tunneling!
         const isSpeculative = cp.penetration < 0;
         let velocityBias: number;
+        let positionBias = 0;
         if (isSpeculative) {
-          velocityBias = cp.penetration / dt; // negative = allowed approach speed to close gap
+          const gapSpeed = cp.penetration / dt; // negative = max closing speed before surface contact
+          // Highly elastic bodies (e >= 0.6, e.g., rubber balls) preserve rebound across speculative step;
+          // metallic/robot contacts (e < 0.6) stop cleanly right AT the surface with ZERO air-bounce!
+          if (vn < gapSpeed && m.restitution >= 0.6 && -vn > settings.restitutionThreshold) {
+            velocityBias = -m.restitution * vn;
+          } else {
+            velocityBias = gapSpeed;
+          }
           cp.normalImpulse = 0;
           cp.tangentImpulse1 = 0;
           cp.tangentImpulse2 = 0;
         } else {
-          // Restitution bias (only when approaching faster than threshold)
-          const restitutionBias =
+          // Pure Restitution bias ONLY on real velocity (NO Baumgarte leak -> ZERO artificial bounce!)
+          velocityBias =
             vn < -settings.restitutionThreshold ? -m.restitution * vn : 0;
 
-          // Baumgarte penetration correction bias
-          const penBias =
-            (settings.baumgarteBeta / dt) *
-            Math.max(0, cp.penetration - settings.penetrationSlop);
-
-          velocityBias = Math.max(restitutionBias, penBias);
+          // Split-Impulse penetration recovery speed (solved strictly on pseudo-velocities!)
+          const betaPos = settings.splitImpulseBeta ?? Math.max(0.22, settings.baumgarteBeta);
+          const penExcess = Math.max(0, cp.penetration - settings.penetrationSlop);
+          positionBias = penExcess > 0 ? Math.min(8.0, (betaPos / dt) * penExcess) : 0;
 
           // Warm-starting: apply cached impulse from previous step
           if (settings.warmStartFactor > 0) {
@@ -162,11 +179,50 @@ export class ContactSolver {
           tangentMass1,
           tangentMass2,
           velocityBias,
+          positionBias,
+          pseudoNormalImpulse: 0,
           initialApproachSpeed: Math.max(0, -vn),
         });
       }
 
-      this.prepared.push({ manifold: m, t1, t2, points: pts });
+      // Compute contact-patch effective radius & torsional inertia for realistic twist friction
+      let patchRadius = 0;
+      let twistMass = 0;
+      if (m.friction > 0 && m.points.length >= 2) {
+        let cx = 0;
+        let cy = 0;
+        let cz = 0;
+        for (const cp of m.points) {
+          cx += cp.position.x;
+          cy += cp.position.y;
+          cz += cp.position.z;
+        }
+        const invLen = 1 / m.points.length;
+        cx *= invLen;
+        cy *= invLen;
+        cz *= invLen;
+        let rSum = 0;
+        for (const cp of m.points) {
+          rSum += Math.hypot(cp.position.x - cx, cp.position.y - cy, cp.position.z - cz);
+        }
+        patchRadius = Math.min(0.75, rSum * invLen);
+        if (patchRadius > 0.03) {
+          const kTwist =
+            normal.dot(bodyA.invWorldInertia.mulVec3(normal)) +
+            normal.dot(bodyB.invWorldInertia.mulVec3(normal));
+          twistMass = kTwist > 1e-10 ? 1.0 / kTwist : 0;
+        }
+      }
+
+      this.prepared.push({
+        manifold: m,
+        t1,
+        t2,
+        points: pts,
+        patchRadius,
+        twistMass,
+        accumulatedTwistImpulse: 0,
+      });
     }
   }
 
@@ -174,6 +230,7 @@ export class ContactSolver {
     for (const pm of this.prepared) {
       const { bodyA, bodyB, normal, friction } = pm.manifold;
       const { t1, t2 } = pm;
+      let totalNormalImpulse = 0;
 
       for (const pp of pm.points) {
         const cp = pp.point;
@@ -197,24 +254,32 @@ export class ContactSolver {
           }
         }
 
-        // 2. Solve 2-Axis Coulomb Friction Cone (sqrt(jt1^2 + jt2^2) <= mu * jn)
+        totalNormalImpulse += cp.normalImpulse;
+
+        // 2. Solve Static vs Dynamic 2-Axis Coulomb Friction Cone
+        // Static friction (1.25 * mu) grips stationary/slow surfaces; breaks to dynamic (0.92 * mu) when sliding!
         if (friction > 0 && cp.normalImpulse > 0) {
           const vA = bodyA.getVelocityAtOffset(rA);
           const vB = bodyB.getVelocityAtOffset(rB);
           const relVel = vB.sub(vA);
 
-          const dJt1 = -relVel.dot(t1) * pp.tangentMass1;
-          const dJt2 = -relVel.dot(t2) * pp.tangentMass2;
+          const vt1 = relVel.dot(t1);
+          const vt2 = relVel.dot(t2);
+          const dJt1 = -vt1 * pp.tangentMass1;
+          const dJt2 = -vt2 * pp.tangentMass2;
 
           const oldT1 = cp.tangentImpulse1;
           const oldT2 = cp.tangentImpulse2;
           let newT1 = oldT1 + dJt1;
           let newT2 = oldT2 + dJt2;
 
-          const maxFriction = friction * cp.normalImpulse;
+          const maxStatic = friction * 1.25 * cp.normalImpulse;
+          const maxDynamic = friction * 0.92 * cp.normalImpulse;
+          const slipSpeedSq = vt1 * vt1 + vt2 * vt2;
           const magSq = newT1 * newT1 + newT2 * newT2;
-          if (magSq > maxFriction * maxFriction) {
-            const scale = maxFriction / Math.sqrt(magSq);
+          const isSlipping = slipSpeedSq > 0.048 || magSq > maxStatic * maxStatic;
+          if (isSlipping && magSq > maxDynamic * maxDynamic) {
+            const scale = maxDynamic / Math.sqrt(magSq);
             newT1 *= scale;
             newT2 *= scale;
           }
@@ -232,14 +297,61 @@ export class ContactSolver {
           }
         }
       }
+
+      // 3. Solve Contact-Patch Torsional (Twist) Friction around the contact normal
+      if (pm.twistMass > 0 && pm.patchRadius > 0.03 && friction > 0 && totalNormalImpulse > 1e-6) {
+        const relWn = bodyB.angularVelocity.sub(bodyA.angularVelocity).dot(normal);
+        const dTwist = -relWn * pm.twistMass;
+        const maxTwist = friction * totalNormalImpulse * pm.patchRadius * 0.16;
+        const oldTwist = pm.accumulatedTwistImpulse;
+        pm.accumulatedTwistImpulse = Math.max(-maxTwist, Math.min(maxTwist, oldTwist + dTwist));
+        const appliedTwist = pm.accumulatedTwistImpulse - oldTwist;
+        if (Math.abs(appliedTwist) > 1e-10) {
+          const angJ = normal.scale(appliedTwist);
+          bodyA.applyAngularImpulse(angJ.negate());
+          bodyB.applyAngularImpulse(angJ);
+        }
+      }
     }
   }
 
   /**
-   * Direct position projection for deep penetrations so heavy high-speed impacts don't tunnel.
+   * Split-Impulse Pseudo-Velocity Penetration Solver:
+   * Resolves overlap with full 3D angular coupling (r x normal) strictly on pseudo-velocities,
+   * so bodies separate smoothly without EVER injecting fake bounce into real velocities!
+   */
+  solvePseudoVelocityIteration(): void {
+    for (const pm of this.prepared) {
+      const { bodyA, bodyB, normal } = pm.manifold;
+
+      for (const pp of pm.points) {
+        if (pp.positionBias <= 0 || pp.normalMass <= 0) continue;
+        const { rA, rB } = pp;
+
+        const pvA = bodyA.getPseudoVelocityAtOffset(rA);
+        const pvB = bodyB.getPseudoVelocityAtOffset(rB);
+        const pvn = pvB.sub(pvA).dot(normal);
+
+        const dLambda = pp.normalMass * (-pvn + pp.positionBias);
+        const oldP = pp.pseudoNormalImpulse;
+        pp.pseudoNormalImpulse = Math.max(0, oldP + dLambda);
+        const applied = pp.pseudoNormalImpulse - oldP;
+
+        if (Math.abs(applied) > 1e-10) {
+          const P = normal.scale(applied);
+          bodyA.applyPseudoImpulse(P.negate(), rA);
+          bodyB.applyPseudoImpulse(P, rB);
+        }
+      }
+    }
+  }
+
+  /**
+   * Gentle deep-penetration safety net for extreme multi-body overlaps (> 4 * slop only).
+   * Normal resting & collision overlaps are already solved smoothly by Split-Impulse above.
    */
   solvePositionProjection(slop: number): void {
-    const percent = 0.35;
+    const percent = 0.25;
     for (const pm of this.prepared) {
       const { bodyA, bodyB, normal } = pm.manifold;
       const invMassSum = bodyA.invMass + bodyB.invMass;
@@ -250,7 +362,7 @@ export class ContactSolver {
         if (pp.point.penetration > maxPen) maxPen = pp.point.penetration;
       }
 
-      const correctionMag = (Math.max(0, maxPen - slop * 2) / invMassSum) * percent;
+      const correctionMag = (Math.max(0, maxPen - slop * 4) / invMassSum) * percent;
       if (correctionMag <= 1e-6) continue;
 
       const corr = normal.scale(correctionMag);
@@ -264,7 +376,7 @@ export class ContactSolver {
   }
 
   /**
-   * Saves warm-start cache and emits impact events for battle damage/sparks.
+   * Saves warm-start cache and emits impact events (including tangential shear impulse) for battle damage/sparks.
    */
   finalizeAndCollectImpacts(): CollisionImpactEvent[] {
     this.warmCache.clear();
@@ -275,10 +387,13 @@ export class ContactSolver {
       this.warmCache.set(m.key, m.points);
 
       let maxImpulse = 0;
+      let maxTangential = 0;
       let maxSpeed = 0;
       let bestPoint = m.points[0]?.position ?? Vec3.zero();
 
       for (const pp of pm.points) {
+        const tMag = Math.hypot(pp.point.tangentImpulse1, pp.point.tangentImpulse2);
+        if (tMag > maxTangential) maxTangential = tMag;
         if (pp.point.normalImpulse > maxImpulse) {
           maxImpulse = pp.point.normalImpulse;
           maxSpeed = pp.initialApproachSpeed;
@@ -298,6 +413,7 @@ export class ContactSolver {
           point: bestPoint,
           normal: m.normal,
           normalImpulse: maxImpulse,
+          tangentialImpulse: maxTangential,
           impactSpeed: maxSpeed,
         });
       }

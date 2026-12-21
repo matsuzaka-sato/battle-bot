@@ -15,6 +15,10 @@ export interface RigidBodyOptions {
   angularVelocity?: Vec3;
   linearDamping?: number;
   angularDamping?: number;
+  /** Quadratic aerodynamic drag coefficient (0.5 * rho * Cd * A); realistic airborne arcs! */
+  linearAeroDrag?: number;
+  /** Quadratic rotational windage drag (realistic high-RPM spinner air resistance) */
+  angularAeroDrag?: number;
   colliders?: ColliderInstance[];
   collisionGroup?: number;
   collisionMask?: number;
@@ -38,6 +42,10 @@ export class RigidBody {
   public linearVelocity: Vec3;
   public angularVelocity: Vec3;
 
+  // Split-Impulse pseudo-velocities (used ONLY for penetration recovery -> ZERO artificial bounce!)
+  public pseudoLinearVelocity: Vec3 = Vec3.zero();
+  public pseudoAngularVelocity: Vec3 = Vec3.zero();
+
   // Force & Torque accumulators
   public force: Vec3 = Vec3.zero();
   public torque: Vec3 = Vec3.zero();
@@ -45,6 +53,8 @@ export class RigidBody {
   // Mass & Inertia properties
   public mass = 0;
   public invMass = 0;
+  /** True compound Center of Mass offset in body-local coordinates */
+  public comLocal: Vec3 = Vec3.zero();
   public localInertia: Mat3 = Mat3.zero();
   public invLocalInertia: Mat3 = Mat3.zero();
   public worldInertia: Mat3 = Mat3.zero();
@@ -52,6 +62,8 @@ export class RigidBody {
 
   public linearDamping: number;
   public angularDamping: number;
+  public linearAeroDrag: number;
+  public angularAeroDrag: number;
   public enableGyroscopic: boolean;
   public inertiaScale: number;
 
@@ -77,6 +89,8 @@ export class RigidBody {
     this.angularVelocity = opts.angularVelocity ? opts.angularVelocity.clone() : Vec3.zero();
     this.linearDamping = opts.linearDamping ?? 0.05;
     this.angularDamping = opts.angularDamping ?? 0.05;
+    this.linearAeroDrag = opts.linearAeroDrag ?? (this.linearDamping === 0 ? 0 : 0.015);
+    this.angularAeroDrag = opts.angularAeroDrag ?? (this.angularDamping === 0 ? 0 : 0.0004);
     this.collisionGroup = opts.collisionGroup ?? 0x0001;
     this.collisionMask = opts.collisionMask ?? 0xffff;
     this.enableGyroscopic = opts.enableGyroscopic ?? true;
@@ -104,6 +118,7 @@ export class RigidBody {
     if (this.type !== 'dynamic') {
       this.mass = 0;
       this.invMass = 0;
+      this.comLocal.set(0, 0, 0);
       this.localInertia = Mat3.zero();
       this.invLocalInertia = Mat3.zero();
       this.worldInertia = Mat3.zero();
@@ -112,11 +127,13 @@ export class RigidBody {
     }
 
     let totalMass = 0;
+    const weightedPos = Vec3.zero();
     let totalI = Mat3.zero();
 
     for (const c of this.colliders) {
       if (c.mass <= 0) continue;
       totalMass += c.mass;
+      weightedPos.addScaledMut(c.localPosition, c.mass);
 
       // Rotate shape inertia into body frame
       const Rlocal = c.localOrientation.toMat3();
@@ -137,7 +154,10 @@ export class RigidBody {
 
     if (totalMass <= 1e-8) {
       totalMass = 1.0;
+      this.comLocal.set(0, 0, 0);
       totalI = Mat3.diagonal(0.2, 0.2, 0.2);
+    } else {
+      this.comLocal = weightedPos.scale(1.0 / totalMass);
     }
 
     this.mass = totalMass;
@@ -182,6 +202,22 @@ export class RigidBody {
     if (this.type !== 'dynamic') return;
     const dOmega = this.invWorldInertia.mulVec3(angImpulse);
     this.angularVelocity.addMut(dOmega);
+  }
+
+  /** Split-Impulse pseudo-impulse (corrects overlap with full angular coupling without adding bounce!) */
+  applyPseudoImpulse(j: Vec3, r: Vec3): void {
+    if (this.type !== 'dynamic') return;
+    this.pseudoLinearVelocity.addScaledMut(j, this.invMass);
+    const dOmega = this.invWorldInertia.mulVec3(r.cross(j));
+    this.pseudoAngularVelocity.addMut(dOmega);
+  }
+
+  getPseudoVelocityAtOffset(r: Vec3): Vec3 {
+    return this.pseudoLinearVelocity.add(this.pseudoAngularVelocity.cross(r));
+  }
+
+  getWorldCenterOfMass(): Vec3 {
+    return this.orientation.rotateVec3(this.comLocal).add(this.position);
   }
 
   /**
@@ -234,6 +270,20 @@ export class RigidBody {
     this.linearVelocity.addScaledMut(gravity, dt);
     this.linearVelocity.addScaledMut(this.force, this.invMass * dt);
 
+    // Quadratic aerodynamic drag & rotational windage (F_drag = -k * |v| * v)
+    const speedSq = this.linearVelocity.lengthSq();
+    if (this.linearAeroDrag > 0 && speedSq > 1.0) {
+      const speed = Math.sqrt(speedSq);
+      const dragAccel = Math.min(speed / Math.max(dt, 1e-4) * 0.25, this.linearAeroDrag * speedSq * this.invMass);
+      this.linearVelocity.addScaledMut(this.linearVelocity, -(dragAccel / speed) * dt);
+    }
+    const angSpeedSq = this.angularVelocity.lengthSq();
+    if (this.angularAeroDrag > 0 && angSpeedSq > 4.0) {
+      const angSpeed = Math.sqrt(angSpeedSq);
+      const windage = Math.min(0.2, this.angularAeroDrag * angSpeed * dt);
+      this.angularVelocity.scaleMut(1 - windage);
+    }
+
     // Angular acceleration: w += I^-1 * tau * dt
     const alpha = this.invWorldInertia.mulVec3(this.torque);
     this.angularVelocity.addScaledMut(alpha, dt);
@@ -270,8 +320,24 @@ export class RigidBody {
 
   integratePosition(dt: number): void {
     if (this.type === 'static') return;
-    this.position.addScaledMut(this.linearVelocity, dt);
-    this.orientation = this.orientation.integrateAngularVelocity(this.angularVelocity, dt);
+    // Combine true velocity + Split-Impulse pseudo-velocity for overlap-free integration without bounce!
+    const effLinX = this.linearVelocity.x + this.pseudoLinearVelocity.x;
+    const effLinY = this.linearVelocity.y + this.pseudoLinearVelocity.y;
+    const effLinZ = this.linearVelocity.z + this.pseudoLinearVelocity.z;
+    this.position.x += effLinX * dt;
+    this.position.y += effLinY * dt;
+    this.position.z += effLinZ * dt;
+
+    const effAng =
+      this.pseudoAngularVelocity.lengthSq() > 1e-12
+        ? this.angularVelocity.add(this.pseudoAngularVelocity)
+        : this.angularVelocity;
+    this.orientation = this.orientation.integrateAngularVelocity(effAng, dt);
+
+    // Discard Split-Impulse pseudo-velocities so they NEVER leak artificial energy into real velocities!
+    this.pseudoLinearVelocity.set(0, 0, 0);
+    this.pseudoAngularVelocity.set(0, 0, 0);
+
     if (this.type === 'dynamic') {
       this.updateWorldInertia();
     }

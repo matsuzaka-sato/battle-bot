@@ -49,6 +49,8 @@ export interface CollisionImpactEvent {
   normal: Vec3;
   /** Normal impulse magnitude in N*s */
   normalImpulse: number;
+  /** Tangential shear/friction impulse magnitude in N*s (measures spinner slicing / grinding force) */
+  tangentialImpulse?: number;
   /** Relative approach speed along normal in m/s */
   impactSpeed: number;
 }

@@ -669,7 +669,8 @@ export function spawnCADBlueprintArena(
     });
   } else if (bp.weaponType === 'fullbody-spinner') {
     // VORTEX RING: 360° Full-Body Perimeter Ring Spinner (8 overlapping segments, zero gaps, shields all wheels!)
-    weaponAnchor = new Vec3(0, -0.02, 0);
+    const ringHalfH = Math.min(0.145, Math.max(0.11, wr * 0.58));
+    weaponAnchor = new Vec3(0, Math.max(0.01, ringHalfH + 0.105 - wr), 0);
     const ringR = (Math.max(w, l) * 0.56 + 0.38) * ws;
     const segLen = ringR * 0.86;
     const ringColliders = [];
@@ -677,7 +678,7 @@ export function spawnCADBlueprintArena(
       const ang = (i * Math.PI) / 4;
       ringColliders.push({
         id: `pw-ring-seg-${i}`,
-        shape: createBoxShape(segLen * 0.5, 0.15, 0.11),
+        shape: createBoxShape(segLen * 0.5, ringHalfH, 0.11),
         localPosition: new Vec3(Math.sin(ang) * ringR, 0, Math.cos(ang) * ringR),
         localOrientation: Quat.fromAxisAngle(Vec3.unitY(), ang),
         mass: 1.5,
