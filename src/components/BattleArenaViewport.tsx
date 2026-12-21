@@ -237,7 +237,7 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(container.clientWidth, container.clientHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -296,6 +296,10 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     );
     if (multiplayerMode === 'host' || multiplayerMode === 'guest') {
       arena.setEnemyManualControl(true);
+    }
+    if (multiplayerMode === 'guest') {
+      // Lighter 120Hz substeps for Guest CSP so main-thread rendering + prediction stay locked at 60fps
+      world.substeps = 2;
     }
 
     let guestWeaponTriggerSeq = 0;
@@ -1695,9 +1699,9 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         hpPct: number,
         cdRef: 'p' | 'e'
       ) => {
-        if (hpPct > 80 || smokePuffs.length >= 24) return;
+        if (hpPct > 80 || smokePuffs.length >= 12) return;
         const stage = hpPct <= 30 ? 3 : hpPct <= 40 ? 2 : hpPct <= 60 ? 1 : 0;
-        const intervals = [0.24, 0.14, 0.085, 0.05];
+        const intervals = [0.32, 0.2, 0.12, 0.08];
         if (cdRef === 'p') {
           pSmokeCd -= rawDt;
           if (pSmokeCd > 0) return;

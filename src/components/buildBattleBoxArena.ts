@@ -241,13 +241,10 @@ export function buildBattleBoxArena(): BuiltBattleBoxArena {
     })
   );
   const lexanMat = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshBasicMaterial({
       color: '#93c5fd',
       transparent: true,
-      opacity: 0.13,
-      roughness: 0.08,
-      metalness: 0.1,
-      reflectivity: 0.7,
+      opacity: 0.08,
       depthWrite: false,
       side: THREE.DoubleSide,
     })
@@ -445,32 +442,6 @@ export function buildBattleBoxArena(): BuiltBattleBoxArena {
     group.add(crowdInst);
   }
 
-  // 7. Sweeping Overhead Arena Spotlight Beams (translucent cones from truss)
-  const spotConeGeo = track(new THREE.ConeGeometry(3.8, 9.2, 24, 1, true));
-  const spotConeMat = track(
-    new THREE.MeshBasicMaterial({
-      color: '#bae6fd',
-      transparent: true,
-      opacity: 0.045,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    })
-  );
-  const spotPivotA = new THREE.Group();
-  spotPivotA.position.set(-6, 8.2, -6);
-  const coneA = new THREE.Mesh(spotConeGeo, spotConeMat);
-  coneA.position.y = -4.6;
-  spotPivotA.add(coneA);
-  group.add(spotPivotA);
-
-  const spotPivotB = new THREE.Group();
-  spotPivotB.position.set(6, 8.2, 6);
-  const coneB = new THREE.Mesh(spotConeGeo, spotConeMat);
-  coneB.position.y = -4.6;
-  spotPivotB.add(coneB);
-  group.add(spotPivotB);
-
   let animTime = 0;
 
   return {
@@ -487,12 +458,6 @@ export function buildBattleBoxArena(): BuiltBattleBoxArena {
       blueBeaconMat.emissiveIntensity = pulse;
       arenaLightStripMat.emissiveIntensity = 1.1 + impactFlash * 0.9;
       sawRingMat.opacity = 0.55 + Math.sin(animTime * 6.0) * 0.25;
-
-      // Gently sweep overhead stadium spotlights
-      spotPivotA.rotation.z = Math.sin(animTime * 0.55) * 0.28;
-      spotPivotA.rotation.x = Math.cos(animTime * 0.42) * 0.22;
-      spotPivotB.rotation.z = -Math.sin(animTime * 0.48) * 0.28;
-      spotPivotB.rotation.x = -Math.cos(animTime * 0.38) * 0.22;
     },
     dispose: () => {
       for (const d of disposables) {
