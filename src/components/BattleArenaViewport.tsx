@@ -272,6 +272,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
 
     const battleBox = buildBattleBoxArena();
     scene.add(battleBox.group);
+    let impactFlash = 0;
+    let camShake = 0;
 
     // 1. Spawn BOTH Player CAD Robot AND Rival Enemy CAD Robot into our 3D PhysicsWorld!
     // In 'host' mode, Host runs authoritative 60Hz physics.
@@ -645,6 +647,11 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
             ),
             life: 0.35 + Math.random() * 0.25,
           });
+        }
+
+        if (combatEval.reason === 'weapon' || ev.normalImpulse > 32) {
+          impactFlash = Math.min(1.0, impactFlash + Math.min(0.85, ev.normalImpulse / 65));
+          camShake = Math.min(0.18, camShake + Math.min(0.14, ev.normalImpulse / 280));
         }
 
         const hitPos3 = new THREE.Vector3(ev.point.x, ev.point.y, ev.point.z);
@@ -1628,13 +1635,18 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         }
       }
 
+      battleBox.update(rawDt, impactFlash);
+      impactFlash = Math.max(0, impactFlash - rawDt * 3.2);
+      camShake = Math.max(0, camShake - rawDt * 0.85);
+
       // Keep screen center smoothly locked onto the local player's robot
       // (translation-only follow: never forces heading/direction — user can freely orbit 360°!)
       const robotPos = builtPlayer.chassisGroup.position;
       desiredCamTarget.set(
-        robotPos.x,
-        Math.max(0.3, Math.min(2.8, robotPos.y + 0.15)),
-        robotPos.z
+        robotPos.x + (camShake > 0.005 ? (Math.random() - 0.5) * camShake : 0),
+        Math.max(0.3, Math.min(2.8, robotPos.y + 0.15)) +
+          (camShake > 0.005 ? (Math.random() - 0.5) * camShake * 0.7 : 0),
+        robotPos.z + (camShake > 0.005 ? (Math.random() - 0.5) * camShake : 0)
       );
       const camFollowAlpha = 1 - Math.exp(-12 * rawDt);
       camTargetDelta.copy(desiredCamTarget).sub(controls.target).multiplyScalar(camFollowAlpha);

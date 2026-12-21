@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 export interface BuiltBattleBoxArena {
   group: THREE.Group;
+  update: (dt: number, impactFlash?: number) => void;
   dispose: () => void;
 }
 
@@ -351,8 +352,128 @@ export function buildBattleBoxArena(): BuiltBattleBoxArena {
     group.add(beam);
   }
 
+  // 5. Animated 4-Corner Kill-Saw Blades + Hazard Glow Rings
+  const sawDiscs: THREE.Mesh[] = [];
+  const sawGeo = track(new THREE.CylinderGeometry(0.62, 0.62, 0.04, 16));
+  const sawHubGeo = track(new THREE.CylinderGeometry(0.14, 0.14, 0.07, 8));
+  const sawRingGeo = track(new THREE.RingGeometry(0.68, 0.78, 24));
+  const sawRingMat = track(
+    new THREE.MeshBasicMaterial({ color: '#f59e0b', side: THREE.DoubleSide, transparent: true, opacity: 0.75 })
+  );
+  for (const [kx, kz] of [
+    [-7.1, -7.1],
+    [7.1, -7.1],
+    [-7.1, 7.1],
+    [7.1, 7.1],
+  ]) {
+    const saw = new THREE.Mesh(sawGeo, brightSteelMat);
+    saw.position.set(kx, 0.025, kz);
+    group.add(saw);
+    sawDiscs.push(saw);
+
+    const hub = new THREE.Mesh(sawHubGeo, hazardYellowMat);
+    hub.position.set(kx, 0.03, kz);
+    group.add(hub);
+
+    const hRing = new THREE.Mesh(sawRingGeo, sawRingMat);
+    hRing.rotation.x = -Math.PI / 2;
+    hRing.position.set(kx, 0.014, kz);
+    group.add(hRing);
+  }
+
+  // 6. Tiered Stadium Bleachers & Twinkling Arena Crowd Lights outside the Lexan Cage
+  const bleacherMat = track(
+    new THREE.MeshStandardMaterial({ color: '#0b1120', metalness: 0.3, roughness: 0.85 })
+  );
+  const crowdGeo = track(new THREE.BoxGeometry(0.16, 0.16, 0.16));
+  const crowdColors = ['#38bdf8', '#f43f5e', '#facc15', '#a855f7', '#e2e8f0'];
+  const crowdMats = crowdColors.map((c) =>
+    track(
+      new THREE.MeshBasicMaterial({
+        color: c,
+        transparent: true,
+        opacity: 0.65,
+      })
+    )
+  );
+  const bleacherGeo = track(new THREE.BoxGeometry(28, 1.4, 2.6));
+  for (const [bx, bz, rot] of [
+    [0, -15.5, 0],
+    [0, 15.5, Math.PI],
+    [-15.5, 0, Math.PI / 2],
+    [15.5, 0, -Math.PI / 2],
+  ] as [number, number, number][]) {
+    const bGroup = new THREE.Group();
+    bGroup.position.set(bx, 0, bz);
+    bGroup.rotation.y = rot;
+    for (let tier = 0; tier < 3; tier++) {
+      const tierMesh = new THREE.Mesh(bleacherGeo, bleacherMat);
+      tierMesh.position.set(0, 0.7 + tier * 1.15, -tier * 2.2);
+      bGroup.add(tierMesh);
+      // Crowd light dots on each tier
+      for (let ci = -11; ci <= 11; ci += 1.6) {
+        if (Math.sin(ci * 12.7 + tier * 5.3) > 0.15) {
+          const dot = new THREE.Mesh(
+            crowdGeo,
+            crowdMats[Math.abs(Math.round(ci + tier)) % crowdMats.length]
+          );
+          dot.position.set(ci, 1.55 + tier * 1.15, -tier * 2.2 + 0.5);
+          bGroup.add(dot);
+        }
+      }
+    }
+    group.add(bGroup);
+  }
+
+  // 7. Sweeping Overhead Arena Spotlight Beams (translucent cones from truss)
+  const spotConeGeo = track(new THREE.ConeGeometry(3.8, 9.2, 24, 1, true));
+  const spotConeMat = track(
+    new THREE.MeshBasicMaterial({
+      color: '#bae6fd',
+      transparent: true,
+      opacity: 0.045,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    })
+  );
+  const spotPivotA = new THREE.Group();
+  spotPivotA.position.set(-6, 8.2, -6);
+  const coneA = new THREE.Mesh(spotConeGeo, spotConeMat);
+  coneA.position.y = -4.6;
+  spotPivotA.add(coneA);
+  group.add(spotPivotA);
+
+  const spotPivotB = new THREE.Group();
+  spotPivotB.position.set(6, 8.2, 6);
+  const coneB = new THREE.Mesh(spotConeGeo, spotConeMat);
+  coneB.position.y = -4.6;
+  spotPivotB.add(coneB);
+  group.add(spotPivotB);
+
+  let animTime = 0;
+
   return {
     group,
+    update: (dt: number, impactFlash = 0) => {
+      animTime += dt;
+      // Spin 4 corner Kill-Saws continuously
+      for (let i = 0; i < sawDiscs.length; i++) {
+        sawDiscs[i].rotation.y += (i % 2 === 0 ? 1 : -1) * 14 * dt;
+      }
+      // Pulse beacons & LED rails (intensifies on heavy impacts!)
+      const pulse = 1.15 + Math.sin(animTime * 4.2) * 0.35 + impactFlash * 1.8;
+      redBeaconMat.emissiveIntensity = pulse;
+      blueBeaconMat.emissiveIntensity = pulse;
+      arenaLightStripMat.emissiveIntensity = 1.1 + impactFlash * 0.9;
+      sawRingMat.opacity = 0.55 + Math.sin(animTime * 6.0) * 0.25;
+
+      // Gently sweep overhead stadium spotlights
+      spotPivotA.rotation.z = Math.sin(animTime * 0.55) * 0.28;
+      spotPivotA.rotation.x = Math.cos(animTime * 0.42) * 0.22;
+      spotPivotB.rotation.z = -Math.sin(animTime * 0.48) * 0.28;
+      spotPivotB.rotation.x = -Math.cos(animTime * 0.38) * 0.22;
+    },
     dispose: () => {
       for (const d of disposables) {
         d.dispose();
