@@ -943,6 +943,10 @@ export function buildCADRobotMeshes(
   // Extra per-block PBR materials allocated for photo-scratch mode (cleaned up on dispose!)
   const customBlockMats: THREE.MeshStandardMaterial[] = [];
   let battleScratchBumpTex: THREE.CanvasTexture | null = null;
+  let faceScratchDecalTex: THREE.CanvasTexture | null = null;
+  let faceScratchDecalGeo: THREE.PlaneGeometry | null = null;
+  let faceScratchDecalMat: THREE.MeshStandardMaterial | null = null;
+
   const getBattleScratchBumpTex = (): THREE.CanvasTexture | null => {
     if (battleScratchBumpTex) return battleScratchBumpTex;
     if (typeof document === 'undefined') return null;
@@ -953,7 +957,6 @@ export function buildCADRobotMeshes(
     if (!ctx) return null;
     ctx.fillStyle = '#808080';
     ctx.fillRect(0, 0, 256, 256);
-    // Deep metallic gouges & battle scratches
     for (let i = 0; i < 65; i++) {
       const x1 = Math.random() * 256;
       const y1 = Math.random() * 256;
@@ -966,7 +969,6 @@ export function buildCADRobotMeshes(
       ctx.lineTo(x1 + Math.cos(ang) * len, y1 + Math.sin(ang) * len);
       ctx.stroke();
     }
-    // Impact pits
     for (let i = 0; i < 24; i++) {
       ctx.fillStyle = '#0f172a';
       ctx.beginPath();
@@ -980,13 +982,78 @@ export function buildCADRobotMeshes(
     return tex;
   };
 
+  const getFaceScratchDecal = (): { geo: THREE.PlaneGeometry; mat: THREE.MeshStandardMaterial } | null => {
+    if (faceScratchDecalGeo && faceScratchDecalMat) {
+      return { geo: faceScratchDecalGeo, mat: faceScratchDecalMat };
+    }
+    if (typeof document === 'undefined') return null;
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    ctx.clearRect(0, 0, 128, 128);
+    // Dark scorch smudge center
+    const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 52);
+    grad.addColorStop(0, 'rgba(15, 23, 42, 0.55)');
+    grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+    // Prominent metallic slash gouges (bright scraped steel edge + deep dark groove)
+    for (let i = 0; i < 5; i++) {
+      const yOff = 28 + i * 16 + (Math.random() - 0.5) * 8;
+      const xStart = 14 + Math.random() * 14;
+      const xEnd = 100 + Math.random() * 16;
+      const tilt = (Math.random() - 0.5) * 18;
+      ctx.strokeStyle = 'rgba(10, 14, 20, 0.92)';
+      ctx.lineWidth = 4.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(xStart, yOff);
+      ctx.lineTo(xEnd, yOff + tilt);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.85)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(xStart, yOff - 2);
+      ctx.lineTo(xEnd, yOff + tilt - 2);
+      ctx.stroke();
+    }
+    faceScratchDecalTex = new THREE.CanvasTexture(c);
+    faceScratchDecalTex.colorSpace = THREE.SRGBColorSpace;
+    faceScratchDecalGeo = new THREE.PlaneGeometry(0.32, 0.24);
+    faceScratchDecalMat = new THREE.MeshStandardMaterial({
+      map: faceScratchDecalTex,
+      transparent: true,
+      roughness: 0.65,
+      metalness: 0.55,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    return { geo: faceScratchDecalGeo, mat: faceScratchDecalMat };
+  };
+
   const scorchColor = new THREE.Color('#1c1917');
-  const applyPartDamageVisualWear = (part: { hp: number; maxHp: number; mesh: THREE.Object3D }) => {
+  const tmpDecalBox = new THREE.Box3();
+  const tmpDecalSize = new THREE.Vector3();
+  const tmpDecalCenter = new THREE.Vector3();
+  const zUnit = new THREE.Vector3(0, 0, 1);
+
+  const applyPartDamageVisualWear = (
+    part: { hp: number; maxHp: number; mesh: THREE.Object3D },
+    hitWorldPos?: THREE.Vector3,
+    hitNormalWorld?: THREE.Vector3,
+    rank = 0
+  ) => {
     const dmgRatio = Math.max(0, Math.min(1, 1 - part.hp / Math.max(1, part.maxHp)));
-    if (dmgRatio < 0.08) return;
+    if (dmgRatio < 0.06) return;
     const scratchTex = getBattleScratchBumpTex();
     part.mesh.traverse((child: THREE.Object3D) => {
       if (!(child instanceof THREE.Mesh)) return;
+      if (child.userData.__isScratchDecal) return;
       const rawMat = child.material;
       if (!(rawMat instanceof THREE.MeshStandardMaterial)) return;
       let mat = rawMat;
@@ -1004,7 +1071,7 @@ export function buildCADRobotMeshes(
       }
       const origHex = (mat.userData.__origColorHex as number) ?? mat.color.getHex();
       const origRough = (mat.userData.__origRoughness as number) ?? mat.roughness;
-      mat.color.setHex(origHex).lerp(scorchColor, dmgRatio * 0.48);
+      mat.color.setHex(origHex).lerp(scorchColor, dmgRatio * 0.45);
       mat.roughness = Math.min(0.96, origRough + dmgRatio * 0.36);
       if (scratchTex) {
         mat.bumpMap = scratchTex;
@@ -1012,6 +1079,67 @@ export function buildCADRobotMeshes(
         mat.needsUpdate = true;
       }
     });
+
+    // Stamp prominent 3D scratch decal directly on the struck face of the closest hit parts!
+    if (hitWorldPos && hitNormalWorld && rank < 3) {
+      const existingDecals = (part.mesh.userData.__scratchDecalCount as number) ?? 0;
+      if (existingDecals < 6) {
+        const decalAssets = getFaceScratchDecal();
+        if (decalAssets) {
+          part.mesh.updateMatrixWorld(true);
+          const localHit = part.mesh.worldToLocal(hitWorldPos.clone());
+          const invQuat = new THREE.Quaternion();
+          part.mesh.getWorldQuaternion(invQuat).invert();
+          const localNorm = hitNormalWorld.clone().applyQuaternion(invQuat).normalize();
+
+          // Find local geometry bounds to snap the scratch decal cleanly onto the struck face
+          tmpDecalBox.makeEmpty();
+          part.mesh.traverse((child: THREE.Object3D) => {
+            if (child instanceof THREE.Mesh && !child.userData.__isScratchDecal && child.geometry) {
+              child.geometry.computeBoundingBox();
+              if (child.geometry.boundingBox) {
+                tmpDecalBox.union(child.geometry.boundingBox);
+              }
+            }
+          });
+          if (!tmpDecalBox.isEmpty()) {
+            tmpDecalBox.getSize(tmpDecalSize);
+            tmpDecalBox.getCenter(tmpDecalCenter);
+            // Project onto the dominant struck face normal
+            const ax = Math.abs(localNorm.x);
+            const ay = Math.abs(localNorm.y);
+            const az = Math.abs(localNorm.z);
+            const faceNorm = new THREE.Vector3();
+            if (ax >= ay && ax >= az) {
+              faceNorm.set(Math.sign(localNorm.x) || 1, 0, 0);
+              localHit.x = tmpDecalCenter.x + faceNorm.x * (tmpDecalSize.x * 0.5 + 0.004);
+              localHit.y = Math.max(tmpDecalBox.min.y + 0.04, Math.min(tmpDecalBox.max.y - 0.04, localHit.y));
+              localHit.z = Math.max(tmpDecalBox.min.z + 0.04, Math.min(tmpDecalBox.max.z - 0.04, localHit.z));
+            } else if (ay >= ax && ay >= az) {
+              faceNorm.set(0, Math.sign(localNorm.y) || 1, 0);
+              localHit.y = tmpDecalCenter.y + faceNorm.y * (tmpDecalSize.y * 0.5 + 0.004);
+              localHit.x = Math.max(tmpDecalBox.min.x + 0.04, Math.min(tmpDecalBox.max.x - 0.04, localHit.x));
+              localHit.z = Math.max(tmpDecalBox.min.z + 0.04, Math.min(tmpDecalBox.max.z - 0.04, localHit.z));
+            } else {
+              faceNorm.set(0, 0, Math.sign(localNorm.z) || 1);
+              localHit.z = tmpDecalCenter.z + faceNorm.z * (tmpDecalSize.z * 0.5 + 0.004);
+              localHit.x = Math.max(tmpDecalBox.min.x + 0.04, Math.min(tmpDecalBox.max.x - 0.04, localHit.x));
+              localHit.y = Math.max(tmpDecalBox.min.y + 0.04, Math.min(tmpDecalBox.max.y - 0.04, localHit.y));
+            }
+
+            const decal = new THREE.Mesh(decalAssets.geo, decalAssets.mat);
+            decal.userData.__isScratchDecal = true;
+            decal.position.copy(localHit);
+            decal.quaternion.setFromUnitVectors(zUnit, faceNorm);
+            decal.rotateZ((Math.random() - 0.5) * 1.4);
+            const s = Math.min(1.35, Math.max(0.45, Math.min(tmpDecalSize.x, tmpDecalSize.y, tmpDecalSize.z) * 1.4));
+            decal.scale.set(s, s, 1);
+            part.mesh.add(decal);
+            part.mesh.userData.__scratchDecalCount = existingDecals + 1;
+          }
+        }
+      }
+    }
   };
   const getCustomBlockMat = (hexColor: string, isEmissive?: boolean): THREE.MeshStandardMaterial => {
     if (options?.clayPreview) return clayMat!;
@@ -3865,7 +3993,9 @@ export function buildCADRobotMeshes(
       const spatialFactor = Math.max(0.18, Math.exp(-dist * 1.15) * (rank === 0 ? 1.2 : 0.85));
       const dmg = baseDamage * spatialFactor * spec.damageScale;
       part.hp = Math.max(0, part.hp - dmg);
-      if (part.hp > 0) applyPartDamageVisualWear(part);
+      if (part.hp > 0) {
+        applyPartDamageVisualWear(part, hitWorldPos, hitNormalWorld, rank);
+      }
 
       if (part.hp <= 0 && !part.isCoreAnchor) {
         part.detached = true;
@@ -4155,6 +4285,9 @@ export function buildCADRobotMeshes(
       clayMat?.dispose();
       clayWeaponMat?.dispose();
       battleScratchBumpTex?.dispose();
+      faceScratchDecalTex?.dispose();
+      faceScratchDecalGeo?.dispose();
+      faceScratchDecalMat?.dispose();
       for (const m of customBlockMats) m.dispose();
     },
   };

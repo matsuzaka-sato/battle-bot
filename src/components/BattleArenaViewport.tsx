@@ -511,6 +511,28 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
     const sparkMatA = new THREE.MeshBasicMaterial({ color: '#fde047' });
     const sparkMatB = new THREE.MeshBasicMaterial({ color: '#f97316' });
 
+    // Progressive HP-Based Smoke System (80% -> 60% -> 40% -> 30% intensifies!)
+    const smokeGroup = new THREE.Group();
+    scene.add(smokeGroup);
+    const smokeGeo = new THREE.SphereGeometry(0.15, 7, 7);
+    const smokeMats = [
+      new THREE.MeshBasicMaterial({ color: '#94a3b8', transparent: true, opacity: 0.34, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: '#64748b', transparent: true, opacity: 0.5, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: '#334155', transparent: true, opacity: 0.68, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: '#0f172a', transparent: true, opacity: 0.84, depthWrite: false }),
+    ];
+    const emberMat = new THREE.MeshBasicMaterial({ color: '#f97316', transparent: true, opacity: 0.85, depthWrite: false });
+    interface SmokePuff {
+      mesh: THREE.Mesh;
+      vel: THREE.Vector3;
+      life: number;
+      maxLife: number;
+      baseScale: number;
+    }
+    const smokePuffs: SmokePuff[] = [];
+    let pSmokeCd = 0;
+    let eSmokeCd = 0;
+
     const debugGroup = new THREE.Group();
     scene.add(debugGroup);
     const contactGeo = new THREE.SphereGeometry(0.06, 8, 8);
@@ -1653,6 +1675,74 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         sp.mesh.scale.setScalar(Math.max(0.1, sp.life * 2.2));
       }
 
+      // Progressive Smoke Plumes at 80% / 60% / 40% / 30% HP
+      const emitSmokeForRobot = (
+        pos: THREE.Vector3,
+        hpPct: number,
+        cdRef: 'p' | 'e'
+      ) => {
+        if (hpPct > 80) return;
+        const stage = hpPct <= 30 ? 3 : hpPct <= 40 ? 2 : hpPct <= 60 ? 1 : 0;
+        const intervals = [0.18, 0.1, 0.055, 0.026];
+        if (cdRef === 'p') {
+          pSmokeCd -= rawDt;
+          if (pSmokeCd > 0) return;
+          pSmokeCd = intervals[stage];
+        } else {
+          eSmokeCd -= rawDt;
+          if (eSmokeCd > 0) return;
+          eSmokeCd = intervals[stage];
+        }
+        const isEmber = stage === 3 && Math.random() < 0.24;
+        const m = new THREE.Mesh(smokeGeo, isEmber ? emberMat : smokeMats[stage]);
+        m.position.set(
+          pos.x + (Math.random() - 0.5) * 0.45,
+          Math.max(0.25, pos.y + 0.25),
+          pos.z + (Math.random() - 0.5) * 0.45
+        );
+        smokeGroup.add(m);
+        const maxLife = 0.75 + stage * 0.22;
+        smokePuffs.push({
+          mesh: m,
+          vel: new THREE.Vector3(
+            (Math.random() - 0.5) * (0.4 + stage * 0.25),
+            1.1 + stage * 0.55 + Math.random() * 0.45,
+            (Math.random() - 0.5) * (0.4 + stage * 0.25)
+          ),
+          life: maxLife,
+          maxLife,
+          baseScale: isEmber ? 0.35 : 0.75 + stage * 0.42,
+        });
+      };
+
+      let pHpPctNow = 100;
+      let eHpPctNow = 100;
+      if (multiplayerMode === 'guest' && (latestHud || latestSnapshot)) {
+        const hs = latestHud ?? latestSnapshot!;
+        pHpPctNow = (hs.guest.hp / Math.max(1, hs.guest.maxHp)) * 100;
+        eHpPctNow = (hs.host.hp / Math.max(1, hs.host.maxHp)) * 100;
+      } else {
+        const pSumSmoke = builtPlayer.getDamageSummary();
+        const eSumSmoke = builtEnemy.getDamageSummary();
+        pHpPctNow = (pSumSmoke.hpRemaining / Math.max(1, pSumSmoke.hpMax)) * 100;
+        eHpPctNow = (eSumSmoke.hpRemaining / Math.max(1, eSumSmoke.hpMax)) * 100;
+      }
+      emitSmokeForRobot(builtPlayer.chassisGroup.position, pHpPctNow, 'p');
+      emitSmokeForRobot(builtEnemy.chassisGroup.position, eHpPctNow, 'e');
+
+      for (let i = smokePuffs.length - 1; i >= 0; i--) {
+        const pf = smokePuffs[i];
+        pf.life -= rawDt;
+        if (pf.life <= 0) {
+          smokeGroup.remove(pf.mesh);
+          smokePuffs.splice(i, 1);
+          continue;
+        }
+        const ageRatio = 1 - pf.life / pf.maxLife;
+        pf.mesh.position.addScaledVector(pf.vel, rawDt);
+        pf.mesh.scale.setScalar(pf.baseScale * (0.65 + ageRatio * 1.9));
+      }
+
       while (debugGroup.children.length > 0) {
         const ch = debugGroup.children.pop()!;
         if ((ch as THREE.Line).geometry && (ch as THREE.Line).geometry !== contactGeo) {
@@ -1777,6 +1867,9 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
       sparkGeo.dispose();
       sparkMatA.dispose();
       sparkMatB.dispose();
+      smokeGeo.dispose();
+      for (const sm of smokeMats) sm.dispose();
+      emberMat.dispose();
       contactGeo.dispose();
       contactMat.dispose();
       normalMat.dispose();
