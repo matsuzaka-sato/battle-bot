@@ -119,6 +119,10 @@ export interface SpawnedCADArena {
   getWeaponEnergyJ: () => number;
   getWeaponTipRpm: () => number | undefined;
   getWeaponTipEnergyJ: () => number | undefined;
+  getWeaponTipOmega: () => number;
+  isPlayerOverheadStrike: boolean;
+  isEnemyOverheadStrike: boolean;
+  absorbCompoundImpact: (side: 'player' | 'enemy', impulse: number) => void;
   enemyChassis: RigidBody;
   enemyWeaponBody: RigidBody;
   enemyWeaponJoint: RevoluteJoint;
@@ -1931,6 +1935,8 @@ export function spawnCADBlueprintArena(
     (bp.weaponType === 'photo-custom-weapon' &&
       playerRootJ?.motion === 'swing' &&
       (playerRootJ?.strikeDir ?? -1) < 0);
+  const isPlayerOverheadStrike =
+    isPlayerOverheadToggle || bp.weaponType === 'hydraulic-crusher';
 
   const enemyRootJ = enemyBp?.freeformAssembly?.weaponJoints?.[0];
   const isEnemyOverheadToggle =
@@ -1939,6 +1945,66 @@ export function spawnCADBlueprintArena(
     (enemyBp?.weaponType === 'photo-custom-weapon' &&
       enemyRootJ?.motion === 'swing' &&
       (enemyRootJ?.strikeDir ?? -1) < 0);
+  const isEnemyOverheadStrike =
+    isEnemyOverheadToggle || enemyBp?.weaponType === 'hydraulic-crusher';
+
+  interface TipRotorSim {
+    omega: number;
+    targetOmega: number;
+    radius: number;
+    inertia: number;
+    maxTorque: number;
+  }
+
+  const createTipRotorSim = (
+    targetBp: RobotCADBlueprint | undefined,
+    motorScale: number
+  ): TipRotorSim | null => {
+    if (!targetBp) return null;
+    let baseOmega = 0;
+    let radius = 0.45 * targetBp.weaponScale;
+    let mass = 6.2;
+    let baseTorque = 180;
+    if (targetBp.weaponType === 'hammersaw' || targetBp.weaponType === 'articulated-spinner') {
+      baseOmega = 48;
+      baseTorque = 220;
+    } else if (targetBp.weaponType === 'photo-custom-weapon') {
+      const tipSpin = targetBp.freeformAssembly?.weaponJoints?.find(
+        (j, idx) => idx > 0 && j.motion === 'spin'
+      );
+      if (!tipSpin) return null;
+      baseOmega = Math.max(24, Math.abs(tipSpin.speed || 44));
+      radius = (targetBp.scratchWeapon?.headRadius ?? 0.4) * targetBp.weaponScale;
+      baseTorque = 210;
+    } else {
+      return null;
+    }
+    const targetOmega = baseOmega * Math.min(1.55, 0.72 + 0.28 * motorScale);
+    const inertia = Math.max(0.15, 0.5 * mass * radius * radius);
+    return {
+      omega: targetOmega * 0.85,
+      targetOmega,
+      radius,
+      inertia,
+      maxTorque: baseTorque * motorScale,
+    };
+  };
+
+  const playerTipSim = createTipRotorSim(bp, wMotor);
+  const enemyTipSim = createTipRotorSim(enemyBp, enemyBp?.weaponMotorScale ?? 1.0);
+
+  const stepTipRotorSim = (sim: TipRotorSim | null, joint: RevoluteJoint, dt: number) => {
+    if (!sim) return;
+    if (joint.broken) {
+      sim.omega = Math.max(0, sim.omega - 14 * dt);
+      return;
+    }
+    const err = sim.targetOmega - sim.omega;
+    const driveTorque = Math.max(-sim.maxTorque, Math.min(sim.maxTorque, err * 18));
+    const dragTorque = 0.35 * sim.omega;
+    const alpha = (driveTorque - dragTorque) / sim.inertia;
+    sim.omega = Math.max(0, Math.min(sim.targetOmega * 1.15, sim.omega + alpha * dt));
+  };
 
   // Enemy Weapon Action Handler (Online 1v1 PvP Guest Space Key / Button)
   const triggerEnemyWeaponAction = () => {
@@ -1994,6 +2060,7 @@ export function spawnCADBlueprintArena(
   world.addPreStepHook((dt) => {
     playerDrive.update(dt);
     playerSpinner?.update(dt);
+    stepTipRotorSim(playerTipSim, playerWeaponJoint, dt);
 
     if (bp.weaponType === 'pneumatic-flipper') {
       if (actuatorTimer > 0) {
@@ -2074,6 +2141,7 @@ export function spawnCADBlueprintArena(
     // Enemy AI Pursuit OR Online 1v1 PvP Remote Guest Manual Control
     if (enemyChassis.hp > 0 && !enemyDisabled) {
       enemySpinner?.update(dt);
+      stepTipRotorSim(enemyTipSim, enemyWeaponJoint, dt);
       const eType = enemyBp?.weaponType ?? 'horizontal-spinner';
 
       if (enemyManualControl) {
@@ -2206,32 +2274,15 @@ export function spawnCADBlueprintArena(
     }
   });
 
-  const getCompoundTipStats = (
-    targetBp: RobotCADBlueprint | undefined,
-    joint: RevoluteJoint,
-    motorScale: number
+  const readTipStats = (
+    sim: TipRotorSim | null,
+    joint: RevoluteJoint
   ): { rpm: number; energyJ: number } | undefined => {
-    if (!targetBp) return undefined;
-    let tipOmega = 0;
-    let tipRadius = 0.45 * targetBp.weaponScale;
-    let tipMass = 6.2;
-    if (targetBp.weaponType === 'hammersaw' || targetBp.weaponType === 'articulated-spinner') {
-      tipOmega = 48 * Math.min(1.5, Math.sqrt(motorScale));
-    } else if (targetBp.weaponType === 'photo-custom-weapon') {
-      const tipSpin = targetBp.freeformAssembly?.weaponJoints?.find(
-        (j, idx) => idx > 0 && j.motion === 'spin'
-      );
-      if (!tipSpin) return undefined;
-      tipOmega = Math.max(24, Math.abs(tipSpin.speed || 44)) * Math.min(1.5, Math.sqrt(motorScale));
-      tipRadius = (targetBp.scratchWeapon?.headRadius ?? 0.4) * targetBp.weaponScale;
-    } else {
-      return undefined;
-    }
+    if (!sim) return undefined;
     if (joint.broken) return { rpm: 0, energyJ: 0 };
-    const inertia = 0.5 * tipMass * tipRadius * tipRadius;
     return {
-      rpm: Math.round((tipOmega * 60) / (Math.PI * 2)),
-      energyJ: Math.round(0.5 * inertia * tipOmega * tipOmega),
+      rpm: Math.round((sim.omega * 60) / (Math.PI * 2)),
+      energyJ: Math.round(0.5 * sim.inertia * sim.omega * sim.omega),
     };
   };
 
@@ -2244,8 +2295,17 @@ export function spawnCADBlueprintArena(
     triggerWeaponAction,
     getWeaponActiveRpm: () => (playerSpinner ? playerSpinner.getRPM() : actuatorTimer > 0 ? 320 : 0),
     getWeaponEnergyJ: () => playerWeaponBody.getKineticEnergy().rotational,
-    getWeaponTipRpm: () => getCompoundTipStats(bp, playerWeaponJoint, wMotor)?.rpm,
-    getWeaponTipEnergyJ: () => getCompoundTipStats(bp, playerWeaponJoint, wMotor)?.energyJ,
+    getWeaponTipRpm: () => readTipStats(playerTipSim, playerWeaponJoint)?.rpm,
+    getWeaponTipEnergyJ: () => readTipStats(playerTipSim, playerWeaponJoint)?.energyJ,
+    getWeaponTipOmega: () => (playerTipSim && !playerWeaponJoint.broken ? playerTipSim.omega : 0),
+    isPlayerOverheadStrike,
+    isEnemyOverheadStrike,
+    absorbCompoundImpact: (side: 'player' | 'enemy', impulse: number) => {
+      const sim = side === 'player' ? playerTipSim : enemyTipSim;
+      if (!sim) return;
+      const loss = (impulse * sim.radius * 0.35) / sim.inertia;
+      sim.omega = Math.max(6, sim.omega - Math.min(sim.omega * 0.55, loss));
+    },
     enemyChassis,
     enemyWeaponBody,
     enemyWeaponJoint,
@@ -2274,9 +2334,7 @@ export function spawnCADBlueprintArena(
     getEnemyWeaponActiveRpm: () =>
       enemySpinner ? enemySpinner.getRPM() : enemyActuatorTimer > 0 ? 320 : 0,
     getEnemyWeaponEnergyJ: () => enemyWeaponBody.getKineticEnergy().rotational,
-    getEnemyWeaponTipRpm: () =>
-      getCompoundTipStats(enemyBp, enemyWeaponJoint, enemyBp?.weaponMotorScale ?? 1.0)?.rpm,
-    getEnemyWeaponTipEnergyJ: () =>
-      getCompoundTipStats(enemyBp, enemyWeaponJoint, enemyBp?.weaponMotorScale ?? 1.0)?.energyJ,
+    getEnemyWeaponTipRpm: () => readTipStats(enemyTipSim, enemyWeaponJoint)?.rpm,
+    getEnemyWeaponTipEnergyJ: () => readTipStats(enemyTipSim, enemyWeaponJoint)?.energyJ,
   };
 }

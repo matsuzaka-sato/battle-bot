@@ -592,11 +592,15 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         const tagA = ev.colliderA.tag ?? '';
         const tagB = ev.colliderB.tag ?? '';
 
-        const pSpinSpeed = getRelWeaponSpinSpeed(
-          arena.playerWeaponBody,
-          arena.playerChassis,
-          arena.playerWeaponJoint
-        );
+        const pTipOmega = arena.getWeaponTipOmega();
+        const pSpinSpeed =
+          pTipOmega > 0
+            ? pTipOmega
+            : getRelWeaponSpinSpeed(
+                arena.playerWeaponBody,
+                arena.playerChassis,
+                arena.playerWeaponJoint
+              );
         const eSpinSpeed = getRelWeaponSpinSpeed(
           arena.enemyWeaponBody,
           arena.enemyChassis,
@@ -620,9 +624,19 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
           enemyWeaponSpinSpeed: eSpinSpeed,
           playerWeaponOperational: !playerWeaponDisabled,
           enemyWeaponOperational: !enemyWeaponDisabled,
+          playerWeaponIsOverheadStrike: arena.isPlayerOverheadStrike,
+          enemyWeaponIsOverheadStrike: arena.isEnemyOverheadStrike,
         });
 
         if (combatEval.reason === 'none') continue;
+        if (combatEval.reason === 'weapon') {
+          if (tagA === 'player-weapon' || tagB === 'player-weapon') {
+            arena.absorbCompoundImpact('player', ev.normalImpulse);
+          }
+          if (tagA === 'enemy-weapon' || tagB === 'enemy-weapon') {
+            arena.absorbCompoundImpact('enemy', ev.normalImpulse);
+          }
+        }
 
         // Visual metallic sparks ONLY on real weapon hits, high-speed slams, or heavy landing shocks
         const count = Math.min(14, Math.max(4, Math.floor(ev.normalImpulse / 8)));
@@ -979,7 +993,8 @@ export const BattleArenaViewport: React.FC<BattleArenaViewportProps> = ({
         builtPlayer.updateFlipperPistons(Math.max(0, arena.playerWeaponJoint.currentAngle));
       }
       if (builtPlayer.weaponTipRotor && !playerWeaponDisabled) {
-        builtPlayer.weaponTipRotor.rotation.x += 0.58;
+        const tipOmega = arena.getWeaponTipOmega();
+        builtPlayer.weaponTipRotor.rotation.x += tipOmega > 0 ? tipOmega * stepDt : 0.58;
       }
       builtPlayer.updateFreeformJoints(stepDt, !playerWeaponDisabled, true);
 
